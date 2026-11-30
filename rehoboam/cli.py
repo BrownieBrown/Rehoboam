@@ -1511,10 +1511,13 @@ def desk_scorecard(
     season_horizon: bool = typer.Option(
         False, "--season-horizon", help="money counts to the season's end, as after the reset"
     ),
+    window_name: str = typer.Option(
+        "w1", "--window", help="w1 (09-22 → 11-11, the dev set) or w2 (10-20 → 11-30)"
+    ),
 ):
     """ADR-0012: money, missing players and points, against the league's top three.
 
-    Each configuration over the 15 daily windows of W1, beside the three managers
+    Each configuration over the 15 daily windows of W1 (or W2), beside the three managers
     with the most profit over the same windows. With --baseline, says whether the
     change is kept: no axis worse beyond noise, at least one better. Read-only.
     """
@@ -1526,22 +1529,38 @@ def desk_scorecard(
     unknown = [p for p in [*policies, baseline] if p and p not in backtest.NAMED_POLICIES]
     if unknown:
         raise typer.BadParameter(f"unknown: {unknown}; known: {list(backtest.NAMED_POLICIES)}")
+    window = backtest.WINDOWS.get(window_name)
+    if window is None:
+        raise typer.BadParameter(f"unknown window {window_name!r}; known: {list(backtest.WINDOWS)}")
     _ensure_store()
     with connect() as conn:
         conn.execute("set transaction read only")
-        world, league = backtest.load(conn, fit_cutoff=date.fromisoformat(fit_cutoff))
+        world, league = backtest.load(
+            conn, fit_cutoff=date.fromisoformat(fit_cutoff), until=window.end
+        )
     budget = day0 or None
     horizon = backtest.SEASON_END if season_horizon else None
+    span = {"starts": backtest.daily_starts(window), "end": window.end}
     base = (
         backtest.scorecard(
-            world, league, backtest.NAMED_POLICIES[baseline], day0_budget=budget, horizon=horizon
+            world,
+            league,
+            backtest.NAMED_POLICIES[baseline],
+            day0_budget=budget,
+            horizon=horizon,
+            **span,
         )
         if baseline
         else None
     )
     for name in policies:
         card = backtest.scorecard(
-            world, league, backtest.NAMED_POLICIES[name], day0_budget=budget, horizon=horizon
+            world,
+            league,
+            backtest.NAMED_POLICIES[name],
+            day0_budget=budget,
+            horizon=horizon,
+            **span,
         )
         console.print(f"[bold]{name}[/bold]", highlight=False)
         console.print(backtest.format_scorecard(card, base), highlight=False)

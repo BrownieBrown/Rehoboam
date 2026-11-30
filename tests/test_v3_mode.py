@@ -83,6 +83,18 @@ def test_a_riser_is_judged_on_the_value_his_bid_was_priced_on(tmp_path, monkeypa
     assert ctx.offers_placed == 1 and ctx.offers_refused == 0
 
 
+def test_a_bid_above_the_gates_ceiling_is_placed_at_the_ceiling(tmp_path, monkeypatch):
+    """The engine prices on the band's rival median, the gate on the configured
+    ceiling; the bidder sizes against the gate's own maximum (REH-99), so a plan
+    a hair above it bids the maximum instead of being refused every session
+    (Ebnoutalib, 2026-11-28..30: +8.014% against an 8.0% band, four refusals).
+    +30% on 4.79m is 6,227,000; the solid ceiling is 15%, 5,508,500."""
+    sells, buys, ctx = _v3_session(tmp_path, monkeypatch, premium=0.30)
+
+    assert [(r.action, r.success, r.price) for r in buys] == [("BUY", True, 5_508_500)]
+    assert ctx.offers_placed == 1 and ctx.offers_refused == 0
+
+
 class TestTheBoardIsTheRecord:
     """v3 bypasses `_execute_buy`, the one place that fed the session board and
     `trade_proposals`; without this a v3 session traded and told Marco nothing."""
@@ -157,6 +169,7 @@ def _v3_session(
     extra_items=(),
     base=4_790_000,
     *,
+    premium=0.099,
     with_trader=False,
     dry_run=True,
     market_scores=None,
@@ -225,7 +238,7 @@ def _v3_session(
     listing = Listing("riser", now, now + timedelta(hours=20), now, 4_790_000)
     decision = Decision(
         sells=(Player("bench", "Midfielder", 1_000_000, 5.0, 0.0),),
-        bids=(Offer(Player("riser", "Forward", base, 20.0, 0.36), 0.099),),
+        bids=(Offer(Player("riser", "Forward", base, 20.0, 0.36), premium),),
         books={"riser": "flip"},
         listings={"riser": listing},
         repaying=False,
