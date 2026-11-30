@@ -284,6 +284,16 @@ def load_appearances(conn, *, season: str) -> dict[str, tuple[tuple[date, int], 
     return {pid: tuple(sorted(apps)) for pid, apps in out.items()}
 
 
+def load_clubs(conn) -> dict[str, str]:
+    """Each player's club from his newest status reading: the league's 3-a-club rule."""
+    rows = conn.execute(
+        "select distinct on (player_id) player_id::text as player_id, team_id::text as team_id "
+        "from rehoboam.player_status_daily where team_id is not null "
+        "order by player_id, day desc"
+    ).fetchall()
+    return {r["player_id"]: r["team_id"] for r in rows if r["team_id"]}
+
+
 def load_rounds(conn, *, season: str) -> tuple[Round, ...]:
     rows = conn.execute(
         "select day_number, min(kickoff) as kickoff from rehoboam.fixtures "

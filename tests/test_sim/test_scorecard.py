@@ -30,6 +30,16 @@ def _card(total=45e6, trading=30e6, points=800.0, short=0):
     return Scorecard(v3=Card("v3", total, trading, points, short, 75), leaders=LEADERS)
 
 
+def test_the_windows_start_a_path_every_day_for_fifteen_days():
+    """ADR-0009's 15 daily starts, for W1 (the dev set) and W2 (the rounds since it)."""
+    assert backtest.daily_starts(backtest.W1) == backtest.ENSEMBLE_STARTS
+    starts = backtest.daily_starts(backtest.WINDOWS["w2"])
+    assert len(starts) == 15
+    assert starts[0] == backtest.W2.start
+    assert starts[-1] == backtest.W2.start + timedelta(days=14)
+    assert starts[-1] < backtest.W2.end
+
+
 def test_money_is_at_leader_level_from_the_third_leaders_total_and_the_median_trading():
     assert _card().money_level == "same level"
     assert _card(total=39e6).money_level == "below"

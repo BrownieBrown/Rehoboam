@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 
 from rehoboam.desk import drift
@@ -106,6 +107,36 @@ def test_the_wallet_is_never_negative_at_the_kickoff():
 
     assert final.violations == ()
     assert [m.cash_at_kickoff >= 0 for m in final.matchdays] == [True]
+
+
+ON_THE_MARKET = datetime(2026, 10, 2, 22, 0, tzinfo=UTC)  # both listings open
+
+
+def _bids(world: World, policy: Policy) -> set[str]:
+    state = SimState(cash=-1_000_000, held=frozenset({*CORE, "bench"}))
+    return {o.player.player_id for o in engine.decide(world, state, ON_THE_MARKET, policy).bids}
+
+
+def test_no_bid_on_a_club_we_already_hold_three_of():
+    """The league's rule (3 a club; the gate's `MAX_PLAYERS_PER_CLUB`): the engine must not
+    plan a buy the gate refuses (Ljubičić, 2026-11-30: a fourth Schalke player)."""
+    policy = Policy(flipbook=True, planned_debt=True)
+    clubs = {"d0": "8", "d1": "8", "d2": "8", "riser": "8"}
+
+    assert "riser" in _bids(_world(), policy)
+    assert "riser" not in _bids(replace(_world(), clubs=clubs), policy)
+
+
+def test_one_session_never_picks_a_fourth_player_from_a_club():
+    """Two from the club held: the core's upgrade takes the third slot and the flip book,
+    which picks after it, must not take a fourth."""
+    policy = Policy(flipbook=True, planned_debt=True, core_upgrades=True)
+    clubs = {"d0": "8", "d1": "8", "star": "8", "riser": "8"}
+
+    assert {"star", "riser"} <= _bids(_world(with_star=True), policy)
+    assert _bids(replace(_world(with_star=True), clubs=clubs), policy) & {"star", "riser"} == {
+        "star"
+    }
 
 
 def test_the_core_buys_a_points_upgrade_sells_who_it_displaces_and_keeps_him_through_a_turn():

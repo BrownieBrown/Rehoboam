@@ -45,6 +45,13 @@ class Window:
 
 
 W1 = Window(W1_START, W1_END)
+# W2 (registered 2026-11-30): the rounds since W1, MD7–MD10 finished by its end. W1
+# has been the dev set since M2-1; W2 asks whether a choice made there still holds.
+W2 = Window(
+    datetime(2026, 10, 20, 20, 0, tzinfo=timezone.utc),
+    datetime(2026, 11, 30, 9, 0, tzinfo=timezone.utc),
+)
+WINDOWS = {"w1": W1, "w2": W2}
 
 
 @dataclass(frozen=True)
@@ -133,6 +140,7 @@ def load(
         reset_at=RESET_AT,
         matches=matches,
         appearances=history.load_appearances(conn, season=SEASON),
+        clubs=history.load_clubs(conn),
     )
     league = League(
         snapshots=history.load_squad_snapshots(conn),
@@ -282,7 +290,15 @@ def _days(rounds: Sequence[Round]) -> frozenset[int]:
 # The ensemble: one configuration judged on many paths, not one draw
 # ---------------------------------------------------------------------------
 
-ENSEMBLE_STARTS = tuple(W1_START + PATH_SPACING * i for i in range(15))  # 09-22 → 10-06
+ENSEMBLE_PATHS = 15  # ADR-0009
+
+
+def daily_starts(window: Window) -> tuple[datetime, ...]:
+    """A path from each of the window's first 15 days (ADR-0009)."""
+    return tuple(window.start + PATH_SPACING * i for i in range(ENSEMBLE_PATHS))
+
+
+ENSEMBLE_STARTS = daily_starts(W1)  # 09-22 → 10-06
 
 
 @dataclass(frozen=True)

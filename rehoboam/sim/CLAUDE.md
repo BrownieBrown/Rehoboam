@@ -15,6 +15,10 @@ store. Every number a decision rests on goes in the spec's run log (§12).
   auctions and real points, beside every rival. `engine.decide()` is one two-book session as a
   pure `Decision`: the replay applies it, the live session executes the same one, so the
   backtest keeps describing what the bot does. Bids and wins carry their book (`core`/`flip`).
+  `decide` honours the league's 3-a-club rule (`World.clubs`, `config.MAX_PLAYERS_PER_CLUB`,
+  the gate's own constant): a league rule the replay must model, or it scores illegal squads.
+- Scorecard windows (`desk-scorecard --window`): W1 (09-22 → 11-11) is the dev set, tuned on
+  since M2-1; W2 (10-20 → 11-30, M4-6) asks whether a choice made on W1 still holds.
 - Ensembles start every day, 15 paths (ADR-0009); the leader-level bar compares total and
   trading profit with the league's top three over the same windows.
 - Paper trading is this backtest on a window that didn't exist when the configuration was

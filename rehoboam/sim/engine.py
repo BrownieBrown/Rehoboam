@@ -20,11 +20,13 @@ A negative wallet at kickoff scores zero and is recorded as a violation.
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from collections.abc import Iterable, Mapping, Sequence
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
+from rehoboam.config import MAX_PLAYERS_PER_CLUB
 from rehoboam.desk import bids, core, drift, flipbook, planner, schedule, solvency
 from rehoboam.desk.eleven import ELEVEN, EMPTY_SLOT_POINTS, best_eleven
 from rehoboam.desk.exchange import points_per_euro
@@ -68,6 +70,9 @@ class World:
     # Per player, this season's appearances (minutes > 0): (value day known, points).
     appearances: Mapping[str, drift.Matches] = field(default_factory=dict)
     blends_form: bool = False  # the blends carry the form term (desk/points.py)
+    # Player -> club: at most `MAX_PLAYERS_PER_CLUB` a club, the league's rule the gate
+    # enforces. A player with no club here is not limited (the gate still is).
+    clubs: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -470,6 +475,14 @@ def decide(world: World, state: SimState, at: datetime, policy: Policy) -> Decis
         squad_value = sum(p.market_value for p in held if p.player_id not in sold)
         allowance = solvency.DEBT_CAP_OF_SQUAD_VALUE * squad_value if policy.planned_debt else 0
         slots = MAX_SQUAD - (len(held) - len(sells)) - len(state.pending)
+        taken = Counter(
+            world.clubs[pid]
+            for pid in [
+                *(p.player_id for p in held if p.player_id not in sold),
+                *(x.listing.player_id for x in state.pending),
+            ]
+            if pid in world.clubs
+        )
         candidates = list(offers)
         if policy.core_upgrades and slots > 0:
             mu = points_per_euro(
@@ -486,27 +499,37 @@ def decide(world: World, state: SimState, at: datetime, policy: Policy) -> Decis
             others = [p for p in flips if p.player_id not in sold] if squad_wide else []
             if policy.core_fills_holes:
                 pending_core, pending_flips = _pending_players(world, state, at, day)
-                picks = core.bids(
-                    core_players,
-                    candidates,
-                    mu,
-                    cash=cash,
-                    allowance=allowance,
-                    others=[*others, *pending_flips] if squad_wide else others,
-                    pending=pending_core,
-                    **rules,
-                )[:slots]
+
+                def pick(pool: list[Offer]) -> Sequence[Offer]:
+                    return core.bids(
+                        core_players,
+                        pool,
+                        mu,
+                        cash=cash,
+                        allowance=allowance,
+                        others=[*others, *pending_flips] if squad_wide else others,
+                        pending=pending_core,
+                        **rules,
+                    )[:slots]
+
             else:
-                up = core.upgrade(
-                    core_players,
-                    candidates,
-                    mu,
-                    cash=cash,
-                    allowance=allowance,
-                    others=others,
-                    **rules,
-                )
-                picks = (up,) if up is not None else ()
+
+                def pick(pool: list[Offer]) -> Sequence[Offer]:
+                    up = core.upgrade(
+                        core_players,
+                        pool,
+                        mu,
+                        cash=cash,
+                        allowance=allowance,
+                        others=others,
+                        **rules,
+                    )
+                    return (up,) if up is not None else ()
+
+            picks = _club_legal(world, taken, candidates, pick)
+            taken += Counter(
+                world.clubs[o.player.player_id] for o in picks if o.player.player_id in world.clubs
+            )
             for up in picks:
                 new_bids, cash, slots = (*new_bids, up), cash - up.bid, slots - 1
                 books[up.player.player_id] = "core"
@@ -519,8 +542,13 @@ def decide(world: World, state: SimState, at: datetime, policy: Policy) -> Decis
                 if p.player_id not in sold
             )
             cover += _open_bid_cover(world, state, day, kickoff_at, book="flip")
-        flips_bought = flipbook.entries(
-            candidates, cash, slots, allowance, by_euros=policy.flip_by_euros, cover=cover
+        flips_bought = _club_legal(
+            world,
+            taken,
+            candidates,
+            lambda pool: flipbook.entries(
+                pool, cash, slots, allowance, by_euros=policy.flip_by_euros, cover=cover
+            ),
         )
         books |= {o.player.player_id: "flip" for o in flips_bought}
         new_bids += flips_bought
@@ -535,6 +563,36 @@ def decide(world: World, state: SimState, at: datetime, policy: Policy) -> Decis
         listings=listing_of,
         repaying=kickoff_at is None or kickoff_at <= at + SESSION_GAP,
     )
+
+
+def _club_legal(
+    world: World,
+    taken: Counter[str],
+    candidates: Sequence[Offer],
+    pick: Callable[[list[Offer]], Sequence[Offer]],
+) -> tuple[Offer, ...]:
+    """The picker's choice within the league's 3-a-club rule (`MAX_PLAYERS_PER_CLUB`).
+
+    A listing from a club we already hold the limit of is never offered; a pick that
+    would be a club's next player past the limit is struck and the picker runs again,
+    so its slot and its cash go to the next candidate rather than to a refused bid."""
+
+    def club(o: Offer) -> str | None:
+        return world.clubs.get(o.player.player_id)
+
+    pool = [o for o in candidates if (c := club(o)) is None or taken[c] < MAX_PLAYERS_PER_CLUB]
+    while True:
+        picks = tuple(pick(pool))
+        count = Counter(taken)
+        for o in picks:
+            if (c := club(o)) is None:
+                continue
+            count[c] += 1
+            if count[c] > MAX_PLAYERS_PER_CLUB:
+                pool = [x for x in pool if x is not o]
+                break
+        else:
+            return picks
 
 
 def _pending_players(
