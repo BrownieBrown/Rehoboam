@@ -203,6 +203,10 @@ class BuyGate:
     #: the must-have percentage without the price band, as the bidder sized it.
     core_buy: bool = False
 
+    def max_bid(self) -> int:
+        """The ceiling `check` enforces on this buy: a bidder sizes against this (REH-99)."""
+        return self.ceiling_policy.max_bid(self.market_value, self.tier, core=self.core_buy)
+
     def check(self, *, player_id: str, bid: int) -> GateResult:
         """Run the gate for this player at this price."""
         return check_buy(

@@ -3728,6 +3728,17 @@ class AutoTrader:
             gate = replace(
                 gate, market_value=v3.gate_reference(order.reference, live_value=gate.market_value)
             )
+            # The engine prices on the band's rival median, the gate on the configured
+            # ceiling: size the bid to the gate's own maximum (REH-99) rather than offer
+            # one it refuses every session (Ebnoutalib, 2026-11-28: +8.014% vs 8.0%).
+            if order.amount > (cap := gate.max_bid()):
+                logger.info(
+                    "v3 bid sized to the gate's ceiling: %s %s -> %s",
+                    order.player_id,
+                    f"{order.amount:,}",
+                    f"{cap:,}",
+                )
+                order = replace(order, amount=cap)
             flip = (
                 FlipIntent(
                     target_pct=round(order.drift * 100, 1), max_hold_days=v3.DRIFT_HORIZON_DAYS

@@ -15,7 +15,9 @@ what the bot does.
   (ADR-0008). A bid placed by hand is core.
 - `TRADING_MODE=v3` executes the `Decision` (`AutoTrader._run_v3_session`, hooked before the
   legacy locked stop): `v3.orders` sells first, `v3.execute` runs each order and reports a
-  refusal without stopping the rest; bids go through `safety_gate` at the solid tier. The
+  refusal without stopping the rest; bids go through `safety_gate` at the solid tier, sized
+  down to the gate's own `BuyGate.max_bid()` when the engine's premium is above it (REH-99;
+  the simulator never modelled the gate, so this keeps live and replay together). The
   legacy `_run_debt_recovery` and emergency fill are skipped (they would fight
   `flipbook.repay` and `core.bids`). Every plan line and order result is logged (`v3 plan`,
   `v3 order`) so App Insights has them.
