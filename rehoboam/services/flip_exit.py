@@ -51,6 +51,8 @@ _RULE_PREFIXES = (
     ("Out for weeks", "rank"),
     # v3 (rehoboam/live/v3.py): a core player the eleven no longer uses.
     ("v3 core", "core"),
+    # v3: a still-rising flip sold to make room for a faster riser (M4-8).
+    ("Flip rotation", "rotation"),
 )
 
 

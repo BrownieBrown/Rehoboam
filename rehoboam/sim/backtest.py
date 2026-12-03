@@ -683,6 +683,16 @@ NAMED_POLICIES: dict[str, Policy] = {
         core_spends_surplus=True,
         form_blend=True,
     ),
+    "eleven + surplus + rotation": Policy(
+        price_blend=True,
+        flipbook=True,
+        planned_debt=True,
+        core_upgrades=True,
+        core_capital_neutral=True,
+        core_fills_holes="core",
+        core_spends_surplus=True,
+        flip_rotation=True,
+    ),
     "no empty slot + surplus": Policy(
         price_blend=True,
         flipbook=True,

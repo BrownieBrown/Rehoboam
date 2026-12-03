@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from rehoboam.desk import drift
 from rehoboam.sim import engine
-from rehoboam.sim.engine import Policy, SimState, World
+from rehoboam.sim.engine import Event, Policy, SimState, World
 from rehoboam.sim.history import Listing, Prediction, Round
 
 UTC = timezone.utc
@@ -137,6 +137,59 @@ def test_one_session_never_picks_a_fourth_player_from_a_club():
     assert _bids(replace(_world(with_star=True), clubs=clubs), policy) & {"star", "riser"} == {
         "star"
     }
+
+
+SLOW = {f"s{i}": "Midfielder" for i in range(4)}
+ROTATE = Policy(flipbook=True, planned_debt=True, flip_rotation=True)
+
+
+def _slow(day: date, scale: float = 1.0) -> int:
+    """A flip still rising, slowly: +0.3% a night, so it never turns."""
+    return round(2_000_000 * scale * 1.003 ** (day - DAYS[0]).days)
+
+
+def _full(flips: dict[str, str] = SLOW, scale: dict[str, float] | None = None):
+    """Our eleven core players and four slow flips: 15 of 15, every flip still rising."""
+    world = _world()
+    paths = {
+        **world.paths,
+        **{p: {d: _slow(d, (scale or {}).get(p, 1.0)) for d in DAYS} for p in flips},
+    }
+    seen = START - timedelta(days=1)
+    world = replace(
+        world,
+        paths=paths,
+        moves=drift.market_moves(paths),
+        predictions={**world.predictions, **{p: (Prediction(seen, 5.0, 1),) for p in flips}},
+        positions={**world.positions, **flips},
+    )
+    won = tuple(Event(START - timedelta(days=2), "won", p, 2_000_000, "flip") for p in flips)
+    return world, SimState(cash=1_000_000, held=frozenset({*CORE, *flips}), events=won)
+
+
+def test_a_full_squad_rotates_its_slowest_flip_out_for_a_faster_riser():
+    """M4-8: with no free slot the flip book used to wait for a turn; with rotation it
+    sells the flip expected to earn least when the riser's edge after its premium beats it."""
+    world, state = _full()
+
+    off = engine.decide(world, state, ON_THE_MARKET, Policy(flipbook=True, planned_debt=True))
+    on = engine.decide(world, state, ON_THE_MARKET, ROTATE)
+
+    assert off.bids == () and off.sells == ()
+    assert [o.player.player_id for o in on.bids] == ["riser"]
+    assert [p.player_id for p in on.sells] == list(on.rotations)
+    assert len(on.rotations) == 1 and on.rotations[0] in SLOW
+
+
+def test_rotation_never_sells_a_flip_the_kickoff_eleven_needs():
+    """Our only goalkeeper is a flip and the weakest one: the rotation passes him over."""
+    flips = {"sg": "Goalkeeper", **{f"s{i}": "Midfielder" for i in range(1, 5)}}
+    world, state = _full(flips, scale={"sg": 0.5})
+    state = replace(state, held=state.held - {"g"})  # 10 core + 5 flips
+
+    on = engine.decide(world, state, ON_THE_MARKET, ROTATE)
+
+    assert on.rotations and "sg" not in on.rotations
 
 
 def test_the_core_buys_a_points_upgrade_sells_who_it_displaces_and_keeps_him_through_a_turn():

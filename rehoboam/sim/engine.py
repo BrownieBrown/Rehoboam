@@ -101,6 +101,8 @@ class Policy:
     cheap_fill: bool = False  # M2-25: fill a hole with the most points per euro
     # 2026-11-11: the price blend also reads real form (points per appearance) against EP
     form_blend: bool = False
+    # M4-8: at a full squad, sell the flip expected to earn least for a riser that beats it
+    flip_rotation: bool = False
 
 
 @dataclass(frozen=True)
@@ -434,6 +436,7 @@ class Decision:
     books: Mapping[str, str]  # player id -> "core" | "flip", for every bid
     listings: Mapping[str, Listing]  # player id -> the listing each bid is for
     repaying: bool  # the last session before a kickoff: no bids, the wallet back to zero
+    rotations: tuple[str, ...] = ()  # sales that make room for a faster riser (M4-8)
 
 
 def _flipbook_session(world: World, state: SimState, at: datetime, policy: Policy) -> SimState:
@@ -464,6 +467,7 @@ def decide(world: World, state: SimState, at: datetime, policy: Policy) -> Decis
     kickoff_at = next_kickoff(world, at)
     offers: dict[Offer, Listing] = {}
     new_bids: tuple[Offer, ...] = ()
+    rotated: tuple[Player, ...] = ()
     books: dict[str, str] = {}
     if kickoff_at is None or kickoff_at <= at + SESSION_GAP:
         sold = {p.player_id for p in sells}
@@ -542,14 +546,32 @@ def decide(world: World, state: SimState, at: datetime, policy: Policy) -> Decis
                 if p.player_id not in sold
             )
             cover += _open_bid_cover(world, state, day, kickoff_at, book="flip")
-        flips_bought = _club_legal(
-            world,
-            taken,
-            candidates,
-            lambda pool: flipbook.entries(
-                pool, cash, slots, allowance, by_euros=policy.flip_by_euros, cover=cover
-            ),
-        )
+
+        def flip_picks(cash_: int, slots_: int, allowance_: float) -> tuple[Offer, ...]:
+            return _club_legal(
+                world,
+                taken,
+                candidates,
+                lambda pool: flipbook.entries(
+                    pool, cash_, slots_, allowance_, by_euros=policy.flip_by_euros, cover=cover
+                ),
+            )
+
+        flips_bought = flip_picks(cash, slots, allowance)
+        if policy.flip_rotation:
+            fielded = {
+                p.player_id for p in best_eleven([p for p in held if p.player_id not in sold])[1]
+            }
+            flips_bought, rotated = _rotate(
+                [p for p in flips if p.player_id not in sold and p.player_id not in fielded],
+                flips_bought,
+                flip_picks,
+                cash=cash,
+                slots=slots,
+                allowance=allowance,
+                debt_cap=solvency.DEBT_CAP_OF_SQUAD_VALUE if policy.planned_debt else 0.0,
+            )
+            sells += rotated
         books |= {o.player.player_id: "flip" for o in flips_bought}
         new_bids += flips_bought
     chosen = {o.player.player_id for o in new_bids}
@@ -562,7 +584,42 @@ def decide(world: World, state: SimState, at: datetime, policy: Policy) -> Decis
         books=books,
         listings=listing_of,
         repaying=kickoff_at is None or kickoff_at <= at + SESSION_GAP,
+        rotations=tuple(p.player_id for p in rotated),
     )
+
+
+def _rotate(
+    flips: Sequence[Player],
+    picks: tuple[Offer, ...],
+    pick: Callable[[int, int, float], tuple[Offer, ...]],
+    *,
+    cash: int,
+    slots: int,
+    allowance: float,
+    debt_cap: float,
+) -> tuple[tuple[Offer, ...], tuple[Player, ...]]:
+    """M4-8: room for a faster riser at a full squad.
+
+    The flip book gains a slot only when a flip turns, so a slow riser held one while
+    faster ones went unbought: 47–59% of buying sessions sat at 0 slots. Each flip
+    outside the kickoff eleven, least expected euros first, is tried as a sale at its
+    value (as an instant sale is). It is kept only when the slot it frees buys a listing
+    whose edge after its premium, in euros, beats what the flip was expected to earn;
+    the first that does not stops the search."""
+    sold: list[Player] = []
+    for weak in sorted(flips, key=lambda p: (p.drift * p.market_value, p.player_id)):
+        trial_cash = cash + weak.market_value
+        trial_allowance = allowance - debt_cap * weak.market_value
+        trial = pick(trial_cash, slots + 1, trial_allowance)
+        added = [o for o in trial if o not in picks]
+        if len(trial) <= len(picks) or not added:
+            break
+        edge = min((o.player.drift - o.premium) * o.player.market_value for o in added)
+        if edge <= weak.drift * weak.market_value:
+            break
+        picks, sold = trial, [*sold, weak]
+        cash, slots, allowance = trial_cash, slots + 1, trial_allowance
+    return picks, tuple(sold)
 
 
 def _club_legal(

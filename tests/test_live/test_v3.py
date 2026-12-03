@@ -142,6 +142,19 @@ def test_a_repayment_is_tagged_as_debt_recovery():
     assert {exit_rule_tag(o.reason) for o in orders if o.kind == "sell"} == {"debt_recovery"}
 
 
+def test_a_rotation_is_tagged_as_rotation_not_as_the_turn():
+    """M4-8: a flip sold to make room for a faster riser has not turned; the per-rule
+    read of `flip_outcomes` must be able to tell the two apart."""
+    from dataclasses import replace
+
+    from rehoboam.services.flip_exit import exit_rule_tag
+
+    decision = replace(_decision(), rotations=("fresh",))
+    orders = v3.orders(decision, _snapshot(books={"fresh": "flip"}))
+
+    assert [exit_rule_tag(o.reason) for o in orders if o.kind == "sell"] == ["core", "rotation"]
+
+
 def test_one_failed_order_does_not_stop_the_others():
     done = []
 

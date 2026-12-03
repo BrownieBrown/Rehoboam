@@ -152,6 +152,8 @@ def describe(decision: Decision, snap: Snapshot, world: World) -> list[str]:
     for p in decision.sells:
         if decision.repaying:
             why = "repay the wallet before the kickoff"
+        elif p.player_id in decision.rotations:
+            why = "flip: rotated out for a faster riser"
         elif snap.books.get(p.player_id) == FLIP:
             why = "flip: a night without a rise (the turn)"
         else:
@@ -180,6 +182,7 @@ def _parse(text: str) -> datetime:
 
 # Prefixes `services/flip_exit.exit_rule_tag` reads, so the outcome tables tag v3's sales.
 REASON_TURN = "Flip exit at the turn (v3): a night without a rise"
+REASON_ROTATE = "Flip rotation (v3): the slot goes to a faster riser (M4-8)"
 REASON_REPAY = "Debt recovery (v3): the wallet back to zero before the kickoff"
 REASON_CORE = "v3 core: not in the eleven"
 
@@ -261,6 +264,8 @@ def orders(decision: Decision, snap: Snapshot) -> list[Order]:
     for p in decision.sells:
         if decision.repaying:
             reason = REASON_REPAY
+        elif p.player_id in decision.rotations:
+            reason = REASON_ROTATE
         elif snap.books.get(p.player_id) == FLIP:
             reason = REASON_TURN
         else:
