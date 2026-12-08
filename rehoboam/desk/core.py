@@ -15,9 +15,11 @@ sells before its replacement has arrived (C1).
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
+from rehoboam.config import POSITION_MINIMUMS
 from rehoboam.desk.eleven import ELEVEN, best_eleven
 from rehoboam.desk.model import Offer, Player
 
@@ -25,6 +27,9 @@ from rehoboam.desk.model import Offer, Player
 # smaller gain is within the scorer's error and invites the churn of M2-13.
 CORE_MIN_GAIN = 10.0
 HOLE_RANK = 1e9  # a cheap fill outranks every upgrade
+# The core's best scorers a falling night never sells (M4-9): the legacy core book's size,
+# measured on the leaders, whose 28-day holds number 4-7 (2026-11-01).
+CORE_TURN_KEEP = 6
 
 
 def upgrade(
@@ -41,6 +46,7 @@ def upgrade(
     others: Sequence[Player] = (),
     cheap_fill: bool = False,
     fills_only: bool = False,
+    urgent: bool = False,
 ) -> Offer | None:
     """The bid that raises U the most through the eleven, or None.
 
@@ -61,13 +67,16 @@ def upgrade(
     book trades with (M2-25).
     ``surplus`` is positive cash the core may add on top: the week's flip profit,
     back in the wallet after the repayment before a kickoff. Never debt (M2-22).
+    ``urgent`` (the kickoff is close, ADR-0015): a listing that does not hold value
+    may still fill a hole, which would otherwise cost -100; never an upgrade.
     """
     base_ep, base = best_eleven(squad)
     starters = {p.player_id for p in base}
     fielded = len(best_eleven([*squad, *others])[1])
     best: tuple[float, Offer] | None = None
     for o in offers:
-        if not o.arrives_before_kickoff or (holds_value and o.player.drift < o.premium):
+        loses_value = holds_value and o.player.drift < o.premium
+        if not o.arrives_before_kickoff or (loses_value and not urgent):
             continue
         if cash - o.bid < (-allowance if o.sellable_before_kickoff else 0):
             continue
@@ -79,7 +88,7 @@ def upgrade(
         fills_a_hole = (  # an empty slot is -100 every matchday it stays
             fill_holes and len(best_eleven([*squad, *others, o.player])[1]) > fielded
         )
-        if fills_only and not fills_a_hole:
+        if (fills_only or loses_value) and not fills_a_hole:
             continue
         if (
             capital_neutral
@@ -144,3 +153,111 @@ def bids(
         return tuple(chosen)
     one = upgrade(squad, pool, mu, cash=cash, allowance=allowance, others=others, **rules)
     return (one,) if one is not None else ()
+
+
+def backbone(
+    players: Sequence[Player], form: Mapping[str, float | None], keep: int = CORE_TURN_KEEP
+) -> frozenset[str]:
+    """The ``keep`` best scorers by points per appearance (``form``; expected points for a
+    player with too few appearances): held through a fall and on the bench (ADR-0015)."""
+
+    def scored(p: Player) -> float:
+        f = form.get(p.player_id)
+        return f if f is not None else p.ep_next
+
+    ranked = sorted(players, key=lambda p: (-scored(p), p.player_id))
+    return frozenset(p.player_id for p in ranked[:keep])
+
+
+def turn_exits(
+    core: Sequence[Player],
+    squad: Sequence[Player],
+    *,
+    last_moves: Mapping[str, float | None],
+    form: Mapping[str, float | None],
+    keep: int = CORE_TURN_KEEP,
+    fresh: Collection[str] = frozenset(),
+) -> tuple[Player, ...]:
+    """The core players a falling night sells (M4-9; Marco after Marino, 2026-11-11:
+    "there are always players on the market to fill a spot").
+
+    A core player outside the core's ``keep`` best scorers, ranked on points per
+    appearance (``form``; expected points when he has too few appearances), is sold
+    the first session that sees a night his value fell. The best scorers stay through
+    any fall, an injured one included, and no sale takes ``squad`` (everyone still
+    held) below a position's minimum, so the only keeper stays. A flat night or an
+    unknown move holds: the core is held for points, a flip for the rise. A ``fresh``
+    player (bought inside the drift horizon) is held too: his first fall is mostly the
+    premium settling, and selling it re-buys the slot at another premium (M4-9).
+    """
+
+    def scored(p: Player) -> float:
+        f = form.get(p.player_id)
+        return f if f is not None else p.ep_next
+
+    ranked = sorted(core, key=lambda p: (-scored(p), p.player_id))
+    kept = backbone(core, form, keep)
+    count = Counter(p.position for p in squad)
+    out = []
+    for p in reversed(ranked):  # the weakest scorer first
+        move = last_moves.get(p.player_id)
+        if p.player_id in kept or p.player_id in fresh or move is None or move >= 0:
+            continue
+        if count[p.position] <= POSITION_MINIMUMS.get(p.position, 0):
+            continue
+        count[p.position] -= 1
+        out.append(p)
+    return tuple(out)
+
+
+def swaps(
+    squad: Sequence[Player],
+    fallers: Sequence[Player],
+    offers: Sequence[Offer],
+    *,
+    cash: int,
+    allowance: float,
+    surplus: int = 0,
+) -> tuple[tuple[Player, Offer], ...]:
+    """Each falling weak starter (``fallers``, `turn_exits`' answer) paired with the
+    listing that replaces him (M4-10): make before break, the core's C1.
+
+    M4-9 sold such a starter and refilled the hole afterwards; the sold players kept
+    falling (-17% to -23% over a week) but the refills cost 55-147 points a matchday.
+    A swap sells nobody without a replacement: the listing must arrive before the
+    kickoff, leave the core's eleven with at least the expected points it has now,
+    not be expected to fall itself, and cost at most what the faller sells for plus
+    ``surplus`` (capital neutral, as `upgrade`). Among those, the most points, then
+    the best expected drift net of the premium. Each listing replaces one faller;
+    ``cash`` is the wallet net of open bids, with each faller's sale counted.
+    """
+    team = list(squad)
+    pool = list(offers)
+    pairs: list[tuple[Player, Offer]] = []
+    for faller in fallers:
+        base_ep, _ = best_eleven(team)
+        without = [p for p in team if p.player_id != faller.player_id]
+        best: tuple[tuple[float, float], Offer] | None = None
+        for o in pool:
+            if not o.arrives_before_kickoff or o.player.drift < 0:
+                continue
+            if o.bid > faller.market_value + max(0, surplus):
+                continue
+            if cash + faller.market_value - o.bid < (
+                -allowance if o.sellable_before_kickoff else 0
+            ):
+                continue
+            ep, _ = best_eleven([*without, o.player])
+            if ep < base_ep:
+                continue
+            key = (ep - base_ep, o.player.drift - o.premium)
+            if best is None or key > best[0]:
+                best = (key, o)
+        if best is None:
+            continue
+        chosen = best[1]
+        pairs.append((faller, chosen))
+        team = [*without, chosen.player]
+        pool.remove(chosen)
+        cash += faller.market_value - chosen.bid
+    return tuple(pairs)

@@ -49,7 +49,10 @@ _RULE_PREFIXES = (
     ("Rank sell", "rank"),
     ("Outside the top", "rank"),
     ("Out for weeks", "rank"),
-    # v3 (rehoboam/live/v3.py): a core player the eleven no longer uses.
+    # v3 (rehoboam/live/v3.py): a core player sold on a falling night (M4-9), before
+    # the shorter prefix of a core player the eleven no longer uses.
+    ("v3 core turn", "core_turn"),
+    ("v3 core swap", "core_swap"),
     ("v3 core", "core"),
 )
 

@@ -154,6 +154,10 @@ def describe(decision: Decision, snap: Snapshot, world: World) -> list[str]:
             why = "repay the wallet before the kickoff"
         elif snap.books.get(p.player_id) == FLIP:
             why = "flip: a night without a rise (the turn)"
+        elif p.player_id in decision.core_swaps:
+            why = f"core swap: falling, replaced by {_name(snap, decision.core_swaps[p.player_id])}"
+        elif p.player_id in decision.core_turns:
+            why = "core: a falling night, not a top scorer"
         else:
             why = "core: not in the eleven"
         lines.append(f"SELL {_name(snap, p.player_id):<28} {p.market_value:>12,}  {why}")
@@ -182,6 +186,8 @@ def _parse(text: str) -> datetime:
 REASON_TURN = "Flip exit at the turn (v3): a night without a rise"
 REASON_REPAY = "Debt recovery (v3): the wallet back to zero before the kickoff"
 REASON_CORE = "v3 core: not in the eleven"
+REASON_CORE_TURN = "v3 core turn: a falling night, not a top scorer (M4-9)"
+REASON_CORE_SWAP = "v3 core swap: a falling night, the slot for his replacement (M4-10)"
 
 
 @dataclass(frozen=True)
@@ -263,6 +269,10 @@ def orders(decision: Decision, snap: Snapshot) -> list[Order]:
             reason = REASON_REPAY
         elif snap.books.get(p.player_id) == FLIP:
             reason = REASON_TURN
+        elif p.player_id in decision.core_swaps:
+            reason = f"{REASON_CORE_SWAP}: {_name(snap, decision.core_swaps[p.player_id])}"
+        elif p.player_id in decision.core_turns:
+            reason = REASON_CORE_TURN
         else:
             reason = REASON_CORE
         out.append(Order("sell", p.player_id, p.market_value, reason))

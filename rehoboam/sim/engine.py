@@ -43,6 +43,7 @@ FORECAST_CAP = 0.30
 ROUND_SPAN = timedelta(days=4)  # a round's matches are over 4 days after its first whistle
 SESSION_GAP = timedelta(hours=12)
 COMMIT_SPAN = timedelta(days=7)  # the drift horizon a bid's premium paid for (M2-14)
+URGENT = timedelta(days=2)  # ADR-0015: inside it a faller may still fill a hole in the eleven
 UNKNOWN_DRIFT_LOW = -0.20  # a named sale with no drift estimate is valued 20% down
 
 
@@ -101,6 +102,21 @@ class Policy:
     cheap_fill: bool = False  # M2-25: fill a hole with the most points per euro
     # 2026-11-11: the price blend also reads real form (points per appearance) against EP
     form_blend: bool = False
+    # M4-9: a core player outside the core's `core_turn_keep` best scorers is sold on a
+    # night his value fell (Marco after Marino, 2026-11-11; `core.turn_exits`)
+    core_turn_exit: bool = False
+    core_turn_keep: int = core.CORE_TURN_KEEP
+    core_turn_min_hold_days: int = 0  # a core player won this recently is not sold on a fall
+    # M4-10: the same fallers are swapped, never dumped: each goes only with a replacement
+    # at least as good for points, bid in the same session (`core.swaps`)
+    core_swaps: bool = False
+    # ...and at a full squad, where his sale is the slot, only this many days or more before
+    # the kickoff, so a lost auction can be retried (inf: make before break only)
+    core_swap_sell_min_days: float = 0.0
+    # ADR-0015: the flip book leaves this many slots free, so the core can buy before it sells
+    flip_free_slots: int = 0
+    # ADR-0015: a backbone player (`core.backbone`) the eleven no longer uses stays on the bench
+    core_keep_backbone: bool = False
 
 
 @dataclass(frozen=True)
@@ -434,6 +450,9 @@ class Decision:
     books: Mapping[str, str]  # player id -> "core" | "flip", for every bid
     listings: Mapping[str, Listing]  # player id -> the listing each bid is for
     repaying: bool  # the last session before a kickoff: no bids, the wallet back to zero
+    core_turns: tuple[str, ...] = ()  # core players sold on a falling night (M4-9)
+    # faller -> his replacement's listing (M4-10); a faller in `sells` went to make the slot
+    core_swaps: Mapping[str, str] = field(default_factory=dict)
 
 
 def _flipbook_session(world: World, state: SimState, at: datetime, policy: Policy) -> SimState:
@@ -458,17 +477,49 @@ def decide(world: World, state: SimState, at: datetime, policy: Policy) -> Decis
     rest = [p for p in held if book_of.get(p.player_id, "core") == "core"]
     eleven = {p.player_id for p in best_eleven(rest)[1]}
     core_players = [p for p in rest if p.player_id in eleven]
+    benched: list[Player] = []  # backbone players the eleven does not use, kept (ADR-0015)
+    if policy.core_keep_backbone:
+        form = {p.player_id: form_at(world, p.player_id, day) for p in rest}
+        spine = core.backbone(rest, form, policy.core_turn_keep)
+        benched = [p for p in rest if p.player_id in spine and p.player_id not in eleven]
     moves = {p.player_id: _last_move(world, p.player_id, day) for p in flips}
-    sells = [*(p for p in rest if p.player_id not in eleven), *flipbook.exits(flips, moves)]
-    cash = state.cash + sum(p.market_value for p in sells) - sum(x.bid for x in state.pending)
+    sells = [
+        *(p for p in rest if p.player_id not in eleven and p not in benched),
+        *flipbook.exits(flips, moves),
+    ]
     kickoff_at = next_kickoff(world, at)
+    repaying = kickoff_at is None or kickoff_at <= at + SESSION_GAP
+    fallers: tuple[Player, ...] = ()
+    if (policy.core_turn_exit or policy.core_swaps) and not repaying:
+        gone = {p.player_id for p in sells}
+        fallers = core.turn_exits(
+            core_players,
+            [p for p in held if p.player_id not in gone],
+            last_moves={p.player_id: _last_move(world, p.player_id, day) for p in core_players},
+            form={p.player_id: form_at(world, p.player_id, day) for p in core_players},
+            keep=policy.core_turn_keep,
+            fresh={
+                e.player_id
+                for e in state.events
+                if e.kind == "won" and at - e.at < timedelta(days=policy.core_turn_min_hold_days)
+            },
+        )
+    turned = fallers if policy.core_turn_exit else ()
+    if turned:
+        core_players = [p for p in core_players if p not in turned]  # a hole the core refills
+        sells += turned
+    cash = state.cash + sum(p.market_value for p in sells) - sum(x.bid for x in state.pending)
     offers: dict[Offer, Listing] = {}
     new_bids: tuple[Offer, ...] = ()
     books: dict[str, str] = {}
-    if kickoff_at is None or kickoff_at <= at + SESSION_GAP:
+    swapped: dict[str, str] = {}
+    if repaying:
         sold = {p.player_id for p in sells}
         keep = [p for p in flips if p.player_id not in sold]
-        sells += flipbook.repay(keep, core_players, cash=cash, last_moves=moves)
+        repaid = flipbook.repay(keep, core_players, cash=cash, last_moves=moves)
+        if benched and cash + sum(p.market_value for p in repaid) < 0:  # the backbone goes last
+            repaid = flipbook.repay(keep, [*core_players, *benched], cash=cash, last_moves=moves)
+        sells += repaid
     else:
         offers = _offers(world, state, at, day, value_bid=policy.value_bid)
         sold = {p.player_id for p in sells}
@@ -484,6 +535,39 @@ def decide(world: World, state: SimState, at: datetime, policy: Policy) -> Decis
             if pid in world.clubs
         )
         candidates = list(offers)
+        if policy.core_swaps and fallers:
+            pairs: list[tuple[Player, Offer]] = []
+            surplus = max(0, cash) if policy.core_spends_surplus else 0
+
+            def swap_pick(pool: list[Offer]) -> Sequence[Offer]:
+                pairs[:] = core.swaps(
+                    core_players, fallers, pool, cash=cash, allowance=allowance, surplus=surplus
+                )
+                return [o for _, o in pairs]
+
+            _club_legal(world, taken, candidates, swap_pick)
+            to_kickoff = (kickoff_at - at).total_seconds() / 86400 if kickoff_at else 0.0
+            for faller, o in pairs:
+                if slots > 0:  # make before break: he goes once his replacement arrives
+                    slots -= 1
+                elif to_kickoff < policy.core_swap_sell_min_days:
+                    continue  # no time to retry a lost auction before the lock
+                else:  # a full squad: his sale is the slot
+                    sells.append(faller)
+                    cash += faller.market_value
+                    if policy.planned_debt:  # Kickbase's cap moves with the squad's value
+                        allowance -= solvency.DEBT_CAP_OF_SQUAD_VALUE * faller.market_value
+                    taken -= Counter(_club(world, faller.player_id))
+                new_bids, cash = (*new_bids, o), cash - o.bid
+                books[o.player.player_id] = "core"
+                swapped[faller.player_id] = o.player.player_id
+                taken += Counter(_club(world, o.player.player_id))
+                candidates = [c for c in candidates if c is not o]
+            gone_now = {p.player_id for p in sells}
+            core_players = [  # the replacements count as held: no hole to fill twice
+                *(p for p in core_players if p.player_id not in gone_now),
+                *(o.player for f, o in pairs if f.player_id in swapped),
+            ]
         if policy.core_upgrades and slots > 0:
             mu = points_per_euro(
                 max(1, matchdays_left(world, at)), world.eur_per_point, scale=policy.mu_scale
@@ -494,6 +578,7 @@ def decide(world: World, state: SimState, at: datetime, policy: Policy) -> Decis
                 "surplus": max(0, cash) if policy.core_spends_surplus else 0,
                 "fill_holes": bool(policy.core_fills_holes),
                 "cheap_fill": policy.cheap_fill,
+                "urgent": kickoff_at is not None and kickoff_at - at <= URGENT,
             }
             squad_wide = policy.core_fills_holes == "squad"
             others = [p for p in flips if p.player_id not in sold] if squad_wide else []
@@ -547,7 +632,12 @@ def decide(world: World, state: SimState, at: datetime, policy: Policy) -> Decis
             taken,
             candidates,
             lambda pool: flipbook.entries(
-                pool, cash, slots, allowance, by_euros=policy.flip_by_euros, cover=cover
+                pool,
+                cash,
+                max(0, slots - policy.flip_free_slots),
+                allowance,
+                by_euros=policy.flip_by_euros,
+                cover=cover,
             ),
         )
         books |= {o.player.player_id: "flip" for o in flips_bought}
@@ -561,8 +651,14 @@ def decide(world: World, state: SimState, at: datetime, policy: Policy) -> Decis
         bids=tuple(new_bids),
         books=books,
         listings=listing_of,
-        repaying=kickoff_at is None or kickoff_at <= at + SESSION_GAP,
+        repaying=repaying,
+        core_turns=tuple(p.player_id for p in turned),
+        core_swaps=swapped,
     )
+
+
+def _club(world: World, player_id: str) -> list[str]:
+    return [world.clubs[player_id]] if player_id in world.clubs else []
 
 
 def _club_legal(
