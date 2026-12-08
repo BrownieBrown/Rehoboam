@@ -19,7 +19,7 @@ configuration is judged only on rounds that kicked off after its freeze
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from statistics import median
 
@@ -101,6 +101,9 @@ class League:
     names: Mapping[str, str]
     self_ids: frozenset[str]
     wallet: tuple[history.WalletReading, ...]
+    # Per player, our purchases and the book each was bought for (M4-12): a replay that starts
+    # from our real squad starts from its real books too
+    intents: Mapping[str, tuple[tuple[datetime, str], ...]] = field(default_factory=dict)
 
 
 def load(
@@ -149,6 +152,7 @@ def load(
         names=history.load_manager_names(conn),
         self_ids=self_ids,
         wallet=history.load_wallet(conn),
+        intents=history.load_intents(conn),
     )
     return world, league
 
@@ -181,8 +185,17 @@ def _us(league: League) -> str:
 
 
 def start_state(league: League, start: datetime = W1_START) -> SimState:
+    """Our real squad, wallet and books at ``start``. A held player whose last purchase before
+    it was a flip starts as a won flip, as the live session reads him (M4-12: without it every
+    inherited flip started as core, and live and replay parted at go-live's first session)."""
     cash = max((r for r in league.wallet if r.at <= start), key=lambda r: r.at).budget
-    return SimState(cash=cash, held=holdings_at(league, _us(league), start))
+    held = holdings_at(league, _us(league), start)
+    flips = []
+    for pid in sorted(held):
+        bought = [b for b in league.intents.get(pid, ()) if b[0] <= start]
+        if bought and bought[-1][1] == "flip":
+            flips.append(engine.Event(bought[-1][0], "won", pid, 0, "flip"))
+    return SimState(cash=cash, held=held, events=tuple(flips))
 
 
 def window_rounds(world: World, window: Window = W1) -> tuple[Round, ...]:
@@ -757,6 +770,17 @@ NAMED_POLICIES: dict[str, Policy] = {
         core_swap_sell_min_days=4.0,
         flip_free_slots=1,
         core_keep_backbone=True,
+    ),
+    # M4-13: frozen-8, and the repayment sells the backbone only when the rest cannot pay
+    "frozen-8 + repay spares the backbone": Policy(
+        price_blend=True,
+        flipbook=True,
+        planned_debt=True,
+        core_upgrades=True,
+        core_capital_neutral=True,
+        core_fills_holes="core",
+        core_spends_surplus=True,
+        repay_protects_backbone=True,
     ),
     # ADR-0015 ablation: each rule alone on frozen-8
     "frozen-8 + rising buys": Policy(

@@ -283,6 +283,48 @@ def test_a_benched_backbone_player_is_kept_not_sold():
     assert "hurt" not in {p.player_id for p in kept.sells}
 
 
+def test_a_session_sees_the_listings_its_own_market_fetch_recorded():
+    """M4-12: a listing's `listed_at` is when we first saw it, and the session that first sees
+    it records it a minute or two after it starts (Katic, 2026-11-23: recorded 22:01 by the
+    22:00 session that bid on him). The replay's 22:00:00 session must see it too."""
+    plain = Policy(flipbook=True, planned_debt=True)
+
+    def bids_with_riser_listed(delay):
+        world = _world()
+        lst = replace(world.listings[0], listed_at=ON_THE_MARKET + delay)
+        state = SimState(cash=-1_000_000, held=frozenset({*CORE, "bench"}))
+        world = replace(world, listings=(lst,))
+        return {o.player.player_id for o in engine.decide(world, state, ON_THE_MARKET, plain).bids}
+
+    assert "riser" in bids_with_riser_listed(timedelta(minutes=1))
+    assert "riser" not in bids_with_riser_listed(timedelta(minutes=15))
+
+
+def test_the_repayment_sells_the_backbone_only_when_the_rest_cannot_pay():
+    """M4-13 (Tietz, 2026-11-27): a top scorer by points per appearance whom the expected
+    points rate as cheap to lose is the repayment's last resort, not its first choice."""
+    world = _world()
+    apps = tuple((D0 - timedelta(days=d), 160) for d in (30, 20, 10))
+    world = replace(
+        world,
+        paths={**world.paths, "star": dict.fromkeys(DAYS, 24_000_000)},
+        predictions={
+            **world.predictions,
+            "star": (Prediction(START - timedelta(days=1), 65.0, 1),),
+        },
+        positions={**world.positions, "star": "Midfielder"},
+        appearances={"star": apps},
+    )
+    world = replace(world, moves=drift.market_moves(world.paths))
+    state = SimState(cash=-20_000_000, held=frozenset({*CORE, "star"}))
+    last = KICKOFF - timedelta(hours=10, minutes=30)  # the repayment
+    plain = Policy(flipbook=True, planned_debt=True)
+
+    assert "star" in {p.player_id for p in engine.decide(world, state, last, plain).sells}
+    kept = engine.decide(world, state, last, replace(plain, repay_protects_backbone=True))
+    assert "star" not in {p.player_id for p in kept.sells}
+
+
 def test_the_core_buys_a_points_upgrade_sells_who_it_displaces_and_keeps_him_through_a_turn():
     state = SimState(cash=-1_000_000, held=frozenset({*CORE, "bench"}))
     policy = Policy(flipbook=True, planned_debt=True, core_upgrades=True)

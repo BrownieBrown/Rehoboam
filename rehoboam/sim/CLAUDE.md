@@ -17,6 +17,12 @@ store. Every number a decision rests on goes in the spec's run log (§12).
   backtest keeps describing what the bot does. Bids and wins carry their book (`core`/`flip`).
   `decide` honours the league's 3-a-club rule (`World.clubs`, `config.MAX_PLAYERS_PER_CLUB`,
   the gate's own constant): a league rule the replay must model, or it scores illegal squads.
+- `reconcile.py` (`rehoboam desk-reconcile`, M4-12): the replay beside live, round by round, from our real
+  squad, wallet and books at go-live. Run it after every round: where live and the replay part, the
+  simulator differs from the league and every scorecard verdict reads it. Two such defects made the
+  replay +141.5 pts/MD optimistic until 2026-12-08: `start_state` dropped the books (inherited flips
+  started as core), and a session could not see the listings its own market fetch recorded
+  (`engine.SESSION_FETCH`).
 - Scorecard windows (`desk-scorecard --window`): W1 (09-22 → 11-11) is the dev set, tuned on
   since M2-1; W2 (10-20 → 11-30, M4-6) asks whether a choice made on W1 still holds.
 - Ensembles start every day, 15 paths (ADR-0009); the leader-level bar compares total and

@@ -24,7 +24,7 @@ transfer history, not a label (ADR-0002). Pure, like the rest of `desk`.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from itertools import combinations
 
 from rehoboam.desk.eleven import best_eleven
@@ -50,6 +50,7 @@ def repay(
     *,
     cash: int,
     last_moves: Mapping[str, float | None],
+    protected: Collection[str] = frozenset(),
 ) -> tuple[Player, ...]:
     """Sales that bring ``cash`` (net of open bids and earlier sales) to zero.
 
@@ -61,7 +62,10 @@ def repay(
     is scored on its own eleven. If no such set covers it, sell greedily by the
     fewest points per euro, as `planner._repair` does. The fixed order this
     replaced sold a third defender before a spare midfielder: 24 of 75 kickoffs
-    were short (M2-23).
+    were short (M2-23). A ``protected`` player (the core's backbone, M4-13) counts in
+    the eleven but is sold only when everyone else together cannot pay, and last:
+    on 2026-11-27 the smallest sacrifice by expected points was Tietz, who scored
+    165 and 148 the next two rounds.
     """
     if cash >= 0:
         return ()
@@ -76,7 +80,9 @@ def repay(
     def order(p: Player) -> tuple[bool, float]:  # flips first, the worst last move first
         return (p.player_id not in flip_ids, last_moves.get(p.player_id) or 0.0)
 
-    by_rate = sorted(squad, key=lambda p: (lost([p]) / max(1, p.market_value), *order(p)))
+    ranked = sorted(squad, key=lambda p: (lost([p]) / max(1, p.market_value), *order(p)))
+    by_rate = [p for p in ranked if p.player_id not in protected]
+    last_resort = [p for p in ranked if p.player_id in protected]
     pool = by_rate[:REPAY_POOL]
     best: tuple[tuple[float, int, int], tuple[Player, ...]] | None = None
     for size in range(1, REPAY_MAX_SET + 1):
@@ -90,7 +96,7 @@ def repay(
     if best is not None:
         return tuple(sorted(best[1], key=order))
     sales: list[Player] = []
-    for p in by_rate:  # nothing small covers it: sell down the list
+    for p in [*by_rate, *last_resort]:  # nothing small covers it: sell down the list
         if cash >= 0:
             break
         sales.append(p)

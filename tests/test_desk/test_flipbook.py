@@ -113,3 +113,22 @@ def test_debt_on_flips_stays_within_what_the_flips_raise_at_their_p10():
 
     assert [o.player.player_id for o in uncovered] == ["a", "b"]
     assert [o.player.player_id for o in covered] == ["a"]  # 0.6m + 3.6m covers a, not a and b
+
+
+def test_the_repayment_sells_a_protected_top_scorer_only_when_nothing_else_covers():
+    """M4-13: on 2026-11-27 the repayment covered -32m by selling Tietz, who scored 165 and
+    148 the next two rounds; the core's backbone goes only when the rest cannot pay."""
+    star = _p("star", ep=40.0, value=24_000_000)  # cheap to lose on EP, our best scorer by form
+    rest = [_p(f"c{i}", ep=60.0, value=12_000_000) for i in range(4)]
+    core = [star, *rest, *[_p(f"x{i}", ep=60.0) for i in range(6)]]
+
+    plain = flipbook.repay([], core, cash=-20_000_000, last_moves={})
+    kept = flipbook.repay([], core, cash=-20_000_000, last_moves={}, protected={"star"})
+    short = flipbook.repay([], core[:1], cash=-20_000_000, last_moves={}, protected={"star"})
+
+    assert [p.player_id for p in plain] == ["star"]
+    assert (
+        "star" not in {p.player_id for p in kept}
+        and sum(p.market_value for p in kept) >= 20_000_000
+    )
+    assert [p.player_id for p in short] == ["star"]  # nobody else to sell: he goes, last

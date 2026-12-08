@@ -44,6 +44,10 @@ ROUND_SPAN = timedelta(days=4)  # a round's matches are over 4 days after its fi
 SESSION_GAP = timedelta(hours=12)
 COMMIT_SPAN = timedelta(days=7)  # the drift horizon a bid's premium paid for (M2-14)
 URGENT = timedelta(days=2)  # ADR-0015: inside it a faller may still fill a hole in the eleven
+# A listing's `listed_at` is when we first recorded it, and the session that first sees it
+# records it minutes after it starts (its own market fetch): it was open when the session began
+# (M4-12, Katic: recorded 22:01 by the 22:00 session that bid on him).
+SESSION_FETCH = timedelta(minutes=10)
 UNKNOWN_DRIFT_LOW = -0.20  # a named sale with no drift estimate is valued 20% down
 
 
@@ -117,6 +121,8 @@ class Policy:
     flip_free_slots: int = 0
     # ADR-0015: a backbone player (`core.backbone`) the eleven no longer uses stays on the bench
     core_keep_backbone: bool = False
+    # M4-13: the repayment sells the backbone (`core.backbone`) only when the rest cannot pay
+    repay_protects_backbone: bool = False
 
 
 @dataclass(frozen=True)
@@ -349,15 +355,23 @@ def settle(world: World, state: SimState, pending: Pending) -> SimState:
     )
 
 
-def kickoff(world: World, state: SimState, rnd: Round) -> SimState:
+def score_squad(
+    world: World, held: Iterable[str], rnd: Round
+) -> tuple[float, float, tuple[Player, ...]]:
+    """(points, expected points, the eleven): the best eleven by expected points at the
+    kickoff, scored with its players' real points and -100 a slot it cannot field."""
     day = value_day(rnd.kickoff)
     squad = [
         _player(world, pid, rnd.kickoff, value_at(world, pid, day) or 0, 0.0)
-        for pid in sorted(state.held)
+        for pid in sorted(held)
     ]
     expected, eleven = best_eleven(p for p in squad if p is not None)
     points = sum(world.points.get((p.player_id, rnd.day_number), 0.0) for p in eleven)
-    points += EMPTY_SLOT_POINTS * (ELEVEN - len(eleven))
+    return points + EMPTY_SLOT_POINTS * (ELEVEN - len(eleven)), expected, eleven
+
+
+def kickoff(world: World, state: SimState, rnd: Round) -> SimState:
+    points, expected, eleven = score_squad(world, state.held, rnd)
     violations = state.violations
     if state.cash < 0:
         points = 0.0
@@ -516,9 +530,17 @@ def decide(world: World, state: SimState, at: datetime, policy: Policy) -> Decis
     if repaying:
         sold = {p.player_id for p in sells}
         keep = [p for p in flips if p.player_id not in sold]
-        repaid = flipbook.repay(keep, core_players, cash=cash, last_moves=moves)
+        protected: frozenset[str] = frozenset()
+        if policy.repay_protects_backbone:
+            form_now = {p.player_id: form_at(world, p.player_id, day) for p in rest}
+            protected = core.backbone(rest, form_now, policy.core_turn_keep)
+        repaid = flipbook.repay(
+            keep, core_players, cash=cash, last_moves=moves, protected=protected
+        )
         if benched and cash + sum(p.market_value for p in repaid) < 0:  # the backbone goes last
-            repaid = flipbook.repay(keep, [*core_players, *benched], cash=cash, last_moves=moves)
+            repaid = flipbook.repay(
+                keep, [*core_players, *benched], cash=cash, last_moves=moves, protected=protected
+            )
         sells += repaid
     else:
         offers = _offers(world, state, at, day, value_bid=policy.value_bid)
@@ -742,7 +764,9 @@ def _offers(
     out: dict[Offer, Listing] = {}
     for listing in world.listings:
         pid = listing.player_id
-        if not listing.listed_at <= at < listing.expires_at or pid in state.held or pid in pending:
+        if not listing.listed_at <= at + SESSION_FETCH or not at < listing.expires_at:
+            continue
+        if pid in state.held or pid in pending:
             continue
         base = _forecast_at_expiry(world, pid, day, listing.expires_at)
         if not base:

@@ -7,6 +7,7 @@ datetime; every market-value day is a `date`, keyed the way `mv_series` keys it
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -97,6 +98,23 @@ def load_wallet(conn) -> tuple[WalletReading, ...]:
         "where budget is not null order by snapshot_at"
     ).fetchall()
     return tuple(WalletReading(at=_utc(r["snapshot_at"]), budget=int(r["budget"])) for r in rows)
+
+
+def load_intents(conn) -> dict[str, tuple[tuple[datetime, str], ...]]:
+    """Per player, each of our purchases with the book it was bought for (`flip` or `points`),
+    oldest first: held ones from `tracked_purchases`, sold ones from `flip_outcomes`. The same
+    record the live session reads for a player's book (`live/v3.books_from_store`)."""
+    rows = conn.execute(
+        "select player_id::text as player_id, buy_date, intent from rehoboam.tracked_purchases "
+        "where intent is not null and buy_date is not null "
+        "union "
+        "select player_id::text, buy_date, intent from rehoboam.flip_outcomes "
+        "where intent is not null and buy_date is not null"
+    ).fetchall()
+    grouped: dict[str, list[tuple[datetime, str]]] = defaultdict(list)
+    for r in rows:
+        grouped[r["player_id"]].append((_utc(float(r["buy_date"])), r["intent"]))
+    return {pid: tuple(sorted(buys)) for pid, buys in grouped.items()}
 
 
 def in_update_window(at: datetime) -> bool:
@@ -301,6 +319,22 @@ def load_rounds(conn, *, season: str) -> tuple[Round, ...]:
         {"season": season},
     ).fetchall()
     return tuple(Round(int(r["day_number"]), _utc(r["kickoff"])) for r in rows)
+
+
+def load_lineups(conn) -> dict[int, tuple[float, tuple[str, ...]]]:
+    """Our fielded eleven per round of the newest season: (Kickbase's total, player ids)."""
+    rows = conn.execute(
+        "select distinct on (day_number) day_number, total_points, lineup_player_ids "
+        "from rehoboam.matchday_lineup_results "
+        "where season = (select max(season) from rehoboam.matchday_lineup_results) "
+        "order by day_number, snapshot_at desc"
+    ).fetchall()
+    out = {}
+    for r in rows:
+        ids = r["lineup_player_ids"]
+        ids = json.loads(ids) if isinstance(ids, str) else ids or []
+        out[int(r["day_number"])] = (float(r["total_points"] or 0), tuple(str(i) for i in ids))
+    return out
 
 
 def load_matchday_points(conn) -> dict[tuple[str, int], float]:
