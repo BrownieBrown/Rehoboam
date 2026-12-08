@@ -23,8 +23,8 @@ from rehoboam.sim import backtest, engine
 from rehoboam.sim.engine import Decision, Event, Pending, SimState, World
 from rehoboam.sim.history import BERLIN, Listing, in_update_window, value_day
 
-FROZEN = "v3-frozen-8"  # frozen-7's policy, the engine under the 3-a-club rule (spec §12, M4-7)
-POLICY = backtest.NAMED_POLICIES["eleven + surplus"]
+FROZEN = "v3-frozen-9"  # frozen-8, and a core upgrade must survive Friday's repayment (M4-14)
+POLICY = backtest.NAMED_POLICIES["frozen-8 + core upgrades survive the repay"]
 FIT_CUTOFF = date(2026, 7, 1)  # the drift tables are fitted on 2025/26, as in every replay
 DRIFT_HORIZON_DAYS = backtest.HORIZON_DAYS  # reported on a flip's intent; v3 sells at the turn
 FLIP = "flip"
@@ -154,6 +154,10 @@ def describe(decision: Decision, snap: Snapshot, world: World) -> list[str]:
             why = "repay the wallet before the kickoff"
         elif snap.books.get(p.player_id) == FLIP:
             why = "flip: a night without a rise (the turn)"
+        elif p.player_id in decision.core_swaps:
+            why = f"core swap: falling, replaced by {_name(snap, decision.core_swaps[p.player_id])}"
+        elif p.player_id in decision.core_turns:
+            why = "core: a falling night, not a top scorer"
         else:
             why = "core: not in the eleven"
         lines.append(f"SELL {_name(snap, p.player_id):<28} {p.market_value:>12,}  {why}")
@@ -182,6 +186,8 @@ def _parse(text: str) -> datetime:
 REASON_TURN = "Flip exit at the turn (v3): a night without a rise"
 REASON_REPAY = "Debt recovery (v3): the wallet back to zero before the kickoff"
 REASON_CORE = "v3 core: not in the eleven"
+REASON_CORE_TURN = "v3 core turn: a falling night, not a top scorer (M4-9)"
+REASON_CORE_SWAP = "v3 core swap: a falling night, the slot for his replacement (M4-10)"
 
 
 @dataclass(frozen=True)
@@ -263,6 +269,10 @@ def orders(decision: Decision, snap: Snapshot) -> list[Order]:
             reason = REASON_REPAY
         elif snap.books.get(p.player_id) == FLIP:
             reason = REASON_TURN
+        elif p.player_id in decision.core_swaps:
+            reason = f"{REASON_CORE_SWAP}: {_name(snap, decision.core_swaps[p.player_id])}"
+        elif p.player_id in decision.core_turns:
+            reason = REASON_CORE_TURN
         else:
             reason = REASON_CORE
         out.append(Order("sell", p.player_id, p.market_value, reason))

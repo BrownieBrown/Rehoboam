@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from rehoboam.desk import drift
 from rehoboam.sim import engine
-from rehoboam.sim.engine import Policy, SimState, World
+from rehoboam.sim.engine import Event, Policy, SimState, World
 from rehoboam.sim.history import Listing, Prediction, Round
 
 UTC = timezone.utc
@@ -137,6 +137,206 @@ def test_one_session_never_picks_a_fourth_player_from_a_club():
     assert _bids(replace(_world(with_star=True), clubs=clubs), policy) & {"star", "riser"} == {
         "star"
     }
+
+
+CORE_TURN = Policy(flipbook=True, planned_debt=True, core_turn_exit=True)
+
+
+def _core_faller(with_star: bool = False) -> tuple[World, SimState]:
+    """Our eleven, all flat but m3 (no appearances, all 60 EP: the top six on the
+    tie-break are d0-d3, f0, f1), who falls 2% a night from 10-01."""
+    world = _world(with_star)
+    paths = {
+        **world.paths,
+        "m3": {d: round(5_000_000 * 0.98 ** max(0, (d - D0).days)) for d in DAYS},
+    }
+    world = replace(world, paths=paths, moves=drift.market_moves(paths))
+    return world, SimState(cash=1_000_000, held=frozenset(CORE))
+
+
+def test_a_falling_core_player_outside_the_top_scorers_is_sold_with_the_flag():
+    """M4-9: the core used to hold every starter whatever his price did (ADR-0008);
+    El-Faouzi and Lemperle fell 26% and 20% from 11-30 to 12-06 with nothing sold."""
+    world, state = _core_faller()
+
+    off = engine.decide(world, state, ON_THE_MARKET, Policy(flipbook=True, planned_debt=True))
+    on = engine.decide(world, state, ON_THE_MARKET, CORE_TURN)
+
+    assert "m3" not in {p.player_id for p in off.sells}
+    assert [p.player_id for p in on.sells] == ["m3"]
+    assert on.core_turns == ("m3",)
+
+
+def test_a_core_player_won_this_week_is_held_through_a_fall_with_a_minimum_hold():
+    world, state = _core_faller()
+    state = replace(
+        state, events=(Event(ON_THE_MARKET - timedelta(days=2), "won", "m3", 0, "core"),)
+    )
+    held_a_week = replace(CORE_TURN, core_turn_min_hold_days=7)
+
+    assert engine.decide(world, state, ON_THE_MARKET, CORE_TURN).core_turns == ("m3",)
+    assert engine.decide(world, state, ON_THE_MARKET, held_a_week).core_turns == ()
+
+
+def test_the_last_session_before_a_kickoff_sells_no_core_player_at_the_turn():
+    """A starter sold then would leave a slot no auction can refill before the lock."""
+    world, state = _core_faller()
+    last = KICKOFF - timedelta(hours=10, minutes=30)  # Friday 08:00 UTC: the repayment
+
+    decision = engine.decide(world, state, last, CORE_TURN)
+
+    assert decision.repaying and decision.core_turns == ()
+
+
+SWAP = Policy(flipbook=True, planned_debt=True, core_swaps=True)
+RISING_FLIPS = {f"s{i}": "Midfielder" for i in range(4)}
+
+
+def _full_squad(world: World, state: SimState) -> tuple[World, SimState]:
+    """Four flips still rising 0.3% a night beside the eleven: 15 of 15."""
+    rising = {
+        pid: {d: round(2_000_000 * 1.003 ** (d - DAYS[0]).days) for d in DAYS}
+        for pid in RISING_FLIPS
+    }
+    paths = {**world.paths, **rising}
+    seen = START - timedelta(days=1)
+    world = replace(
+        world,
+        paths=paths,
+        moves=drift.market_moves(paths),
+        predictions={**world.predictions, **{p: (Prediction(seen, 5.0, 1),) for p in RISING_FLIPS}},
+        positions={**world.positions, **RISING_FLIPS},
+    )
+    won = tuple(Event(START - timedelta(days=2), "won", p, 2_000_000, "flip") for p in RISING_FLIPS)
+    return world, replace(state, held=state.held | set(RISING_FLIPS), events=won)
+
+
+def test_a_full_squad_swaps_a_falling_weak_starter_in_one_session():
+    """M4-10: at 15/15 the faller's sale is the slot, and he goes only with a replacement
+    that is at least as good for points (the star, 140 EP, 4m) bid in the same session."""
+    world, state = _full_squad(*_core_faller(with_star=True))
+
+    d = engine.decide(world, state, ON_THE_MARKET, SWAP)
+
+    assert "m3" in {p.player_id for p in d.sells}
+    assert "star" in {o.player.player_id for o in d.bids}
+    assert dict(d.core_swaps) == {"m3": "star"}
+
+
+def test_with_a_free_slot_the_faller_stays_until_his_replacement_arrives():
+    world, state = _core_faller(with_star=True)
+
+    d = engine.decide(world, state, ON_THE_MARKET, SWAP)
+
+    assert "m3" not in {p.player_id for p in d.sells}
+    assert dict(d.core_swaps) == {"m3": "star"}
+
+
+def test_a_full_squad_swap_waits_when_a_lost_auction_could_not_be_retried():
+    """ON_THE_MARKET is 6.9 days before the kickoff: a 7-day minimum keeps the faller."""
+    world, state = _full_squad(*_core_faller(with_star=True))
+
+    d = engine.decide(world, state, ON_THE_MARKET, replace(SWAP, core_swap_sell_min_days=7.0))
+
+    assert "m3" not in {p.player_id for p in d.sells} and dict(d.core_swaps) == {}
+    assert "star" not in {o.player.player_id for o in d.bids}
+
+
+def test_without_a_replacement_a_falling_starter_is_not_sold():
+    """The difference from M4-9: no listing that keeps the eleven's points, no sale."""
+    world, state = _full_squad(*_core_faller())
+
+    d = engine.decide(world, state, ON_THE_MARKET, SWAP)
+
+    assert "m3" not in {p.player_id for p in d.sells} and dict(d.core_swaps) == {}
+
+
+def test_the_flip_book_leaves_one_slot_free_for_the_core():
+    """ADR-0015: at 14 of 15 the riser is a flip without the rule, nobody with it."""
+    world, state = _full_squad(*_core_faller())
+    state = replace(state, held=state.held - {"s3"})  # 14 held, one slot
+    plain = Policy(flipbook=True, planned_debt=True)
+
+    assert "riser" in {
+        o.player.player_id for o in engine.decide(world, state, ON_THE_MARKET, plain).bids
+    }
+    assert engine.decide(world, state, ON_THE_MARKET, replace(plain, flip_free_slots=1)).bids == ()
+
+
+def test_a_benched_backbone_player_is_kept_not_sold():
+    """ADR-0015: Urbig (101.7 a match, EP 4.8 while concussed) the eleven no longer uses."""
+    world = _world()
+    apps = tuple((D0 - timedelta(days=d), 100) for d in (30, 20, 10))
+    world = replace(
+        world,
+        paths={**world.paths, "hurt": dict.fromkeys(DAYS, 10_000_000)},
+        predictions={**world.predictions, "hurt": (Prediction(START - timedelta(days=1), 4.8, 1),)},
+        positions={**world.positions, "hurt": "Goalkeeper"},
+        appearances={"hurt": apps},
+    )
+    world = replace(world, moves=drift.market_moves(world.paths))
+    state = SimState(cash=1_000_000, held=frozenset({*CORE, "hurt"}))
+    plain = Policy(flipbook=True, planned_debt=True)
+
+    assert "hurt" in {p.player_id for p in engine.decide(world, state, ON_THE_MARKET, plain).sells}
+    kept = engine.decide(world, state, ON_THE_MARKET, replace(plain, core_keep_backbone=True))
+    assert "hurt" not in {p.player_id for p in kept.sells}
+
+
+def test_a_session_sees_the_listings_its_own_market_fetch_recorded():
+    """M4-12: a listing's `listed_at` is when we first saw it, and the session that first sees
+    it records it a minute or two after it starts (Katic, 2026-11-23: recorded 22:01 by the
+    22:00 session that bid on him). The replay's 22:00:00 session must see it too."""
+    plain = Policy(flipbook=True, planned_debt=True)
+
+    def bids_with_riser_listed(delay):
+        world = _world()
+        lst = replace(world.listings[0], listed_at=ON_THE_MARKET + delay)
+        state = SimState(cash=-1_000_000, held=frozenset({*CORE, "bench"}))
+        world = replace(world, listings=(lst,))
+        return {o.player.player_id for o in engine.decide(world, state, ON_THE_MARKET, plain).bids}
+
+    assert "riser" in bids_with_riser_listed(timedelta(minutes=1))
+    assert "riser" not in bids_with_riser_listed(timedelta(minutes=15))
+
+
+def test_the_repayment_sells_the_backbone_only_when_the_rest_cannot_pay():
+    """M4-13 (Tietz, 2026-11-27): a top scorer by points per appearance whom the expected
+    points rate as cheap to lose is the repayment's last resort, not its first choice."""
+    world = _world()
+    apps = tuple((D0 - timedelta(days=d), 160) for d in (30, 20, 10))
+    world = replace(
+        world,
+        paths={**world.paths, "star": dict.fromkeys(DAYS, 24_000_000)},
+        predictions={
+            **world.predictions,
+            "star": (Prediction(START - timedelta(days=1), 65.0, 1),),
+        },
+        positions={**world.positions, "star": "Midfielder"},
+        appearances={"star": apps},
+    )
+    world = replace(world, moves=drift.market_moves(world.paths))
+    state = SimState(cash=-20_000_000, held=frozenset({*CORE, "star"}))
+    last = KICKOFF - timedelta(hours=10, minutes=30)  # the repayment
+    plain = Policy(flipbook=True, planned_debt=True)
+
+    assert "star" in {p.player_id for p in engine.decide(world, state, last, plain).sells}
+    kept = engine.decide(world, state, last, replace(plain, repay_protects_backbone=True))
+    assert "star" not in {p.player_id for p in kept.sells}
+
+
+def test_a_core_upgrade_that_the_repayment_would_pay_for_with_a_core_player_waits():
+    """M4-14: on debt with no flips, the star's bid would make Friday sell a starter."""
+    state = SimState(cash=-1_000_000, held=frozenset(CORE))
+    upgrades = Policy(flipbook=True, planned_debt=True, core_upgrades=True)
+
+    def core_bids(policy):
+        d = engine.decide(_world(with_star=True), state, ON_THE_MARKET, policy)
+        return {o.player.player_id for o in d.bids if d.books.get(o.player.player_id) == "core"}
+
+    assert core_bids(upgrades) == {"star"}
+    assert core_bids(replace(upgrades, core_buys_survive_repay="self")) == {"star"}  # not him
+    assert core_bids(replace(upgrades, core_buys_survive_repay="core")) == set()
 
 
 def test_the_core_buys_a_points_upgrade_sells_who_it_displaces_and_keeps_him_through_a_turn():

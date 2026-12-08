@@ -21,6 +21,9 @@ what the bot does.
   legacy `_run_debt_recovery` and emergency fill are skipped (they would fight
   `flipbook.repay` and `core.bids`). Every plan line and order result is logged (`v3 plan`,
   `v3 order`) so App Insights has them.
+- Since `v3-frozen-9` (M4-14) the core does not bid on an upgrade that Friday's repayment, run as if
+  every open bid won, would sell again (`core.affordable`); a fill of a hole the whole squad has is
+  exempt. After each round, `rehoboam desk-reconcile` checks that the replay still matches live.
 - The gate's budget is `v3.Headroom`, the engine's own debt rule: the wallet net of every
   open offer, plus a third of the unsold squad's value. It reproduces all 15 offers Kickbase
   accepted or refused with err 5050; `services/budget.max_debt` (a third of worth) does not.

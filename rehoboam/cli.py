@@ -1452,6 +1452,11 @@ def desk_holdout(
     fill_holes: str = typer.Option(
         "", "--fill-holes", help='ADR-0011: "squad" fills every empty slot; "core" also stand-ins'
     ),
+    repay_check: str = typer.Option(
+        "",
+        "--repay-check",
+        help='M4-14: a core buy must survive the repayment ("self", "upgrades" or "core")',
+    ),
 ):
     """The rolling freeze (ADR-0007): a frozen configuration on rounds after its freeze.
 
@@ -1484,6 +1489,7 @@ def desk_holdout(
         core_capital_neutral=capital_neutral,
         core_fills_holes=fill_holes,
         core_spends_surplus=spend_surplus,
+        core_buys_survive_repay=repay_check,
     )
     if season_horizon:
         world = replace(world, reset_at=backtest.SEASON_END)
@@ -1494,6 +1500,60 @@ def desk_holdout(
         )
         return
     console.print(backtest.format_ensemble(report), highlight=False)
+
+
+@app.command("desk-reconcile")
+def desk_reconcile(
+    since: str = typer.Option(
+        "2026-11-23T15:36:00+00:00", "--since", help="our real state to start from (go-live)"
+    ),
+    policy_name: str = typer.Option(
+        "", "--policy", "-p", help="a named configuration; default: the live one (live/v3)"
+    ),
+    fit_cutoff: str = typer.Option("2026-07-01", "--fit-cutoff"),
+):
+    """M4-12: the replay beside live, round by round, from our real squad, wallet and books.
+
+    Run after every round. Where live and the replay part, the simulator differs from the
+    league, and every scorecard verdict reads that difference. Read-only.
+    """
+    from dataclasses import replace
+    from datetime import date, datetime, timezone
+
+    from .live import v3
+    from .sim import backtest, history, reconcile
+    from .store import connect
+
+    policy = backtest.NAMED_POLICIES[policy_name] if policy_name else v3.POLICY
+    start = datetime.fromisoformat(since)
+    end = datetime.now(timezone.utc)
+    with connect() as conn:
+        conn.execute("set transaction read only")
+        world, league = backtest.load(conn, fit_cutoff=date.fromisoformat(fit_cutoff), until=end)
+        lineups = history.load_lineups(conn)
+        names = {
+            str(r["player_id"]): r["name"]
+            for r in conn.execute("select player_id, name from rehoboam.player_table").fetchall()
+        }
+    world = replace(backtest._with_blends(world, policy), reset_at=backtest.SEASON_END)
+    checks = reconcile.reconcile(world, league, policy, start, end, lineups)
+    if not checks:
+        console.print("No round has kicked off since the start.")
+        return
+
+    def who(ids):
+        return ", ".join(names.get(p, p) for p in ids) or "-"
+
+    for c in checks:
+        official = f"{c.live_official:.0f}" if c.live_official is not None else "?"
+        console.print(
+            f"MD{c.day_number}: live {c.live:.0f} (Kickbase {official})  "
+            f"replay scoring our squad {c.scored_real_squad:.0f}  replay {c.replay:.0f}",
+            highlight=False,
+        )
+        if c.only_replay or c.only_live:
+            console.print(f"  only in the replay: {who(c.only_replay)}", highlight=False)
+            console.print(f"  only in live:       {who(c.only_live)}", highlight=False)
 
 
 @app.command("desk-scorecard")
