@@ -123,6 +123,10 @@ class Policy:
     core_keep_backbone: bool = False
     # M4-13: the repayment sells the backbone (`core.backbone`) only when the rest cannot pay
     repay_protects_backbone: bool = False
+    # M4-14: a core buy must survive the repayment before the kickoff, run as if every open
+    # bid won: "self" drops a buy it would sell again, "core" one that makes it sell any core
+    # player (`core.affordable`)
+    core_buys_survive_repay: str = ""
 
 
 @dataclass(frozen=True)
@@ -634,6 +638,16 @@ def decide(world: World, state: SimState, at: datetime, policy: Policy) -> Decis
                     return (up,) if up is not None else ()
 
             picks = _club_legal(world, taken, candidates, pick)
+            if policy.core_buys_survive_repay:
+                open_core, open_flips = _pending_players(world, state, at, day)
+                picks = core.affordable(
+                    picks,
+                    [*(p for p in flips if p.player_id not in sold), *open_flips],
+                    [*core_players, *open_core],
+                    cash=cash,
+                    last_moves=moves,
+                    mode=policy.core_buys_survive_repay,
+                )
             taken += Counter(
                 world.clubs[o.player.player_id] for o in picks if o.player.player_id in world.clubs
             )

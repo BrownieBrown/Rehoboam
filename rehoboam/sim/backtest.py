@@ -771,6 +771,37 @@ NAMED_POLICIES: dict[str, Policy] = {
         flip_free_slots=1,
         core_keep_backbone=True,
     ),
+    # M4-14: frozen-8, and a core buy must survive the repayment before the kickoff
+    "frozen-8 + core buys survive the repay": Policy(
+        price_blend=True,
+        flipbook=True,
+        planned_debt=True,
+        core_upgrades=True,
+        core_capital_neutral=True,
+        core_fills_holes="core",
+        core_spends_surplus=True,
+        core_buys_survive_repay="self",
+    ),
+    "frozen-8 + core upgrades survive the repay": Policy(
+        price_blend=True,
+        flipbook=True,
+        planned_debt=True,
+        core_upgrades=True,
+        core_capital_neutral=True,
+        core_fills_holes="core",
+        core_spends_surplus=True,
+        core_buys_survive_repay="upgrades",
+    ),
+    "frozen-8 + the repay never sells the core": Policy(
+        price_blend=True,
+        flipbook=True,
+        planned_debt=True,
+        core_upgrades=True,
+        core_capital_neutral=True,
+        core_fills_holes="core",
+        core_spends_surplus=True,
+        core_buys_survive_repay="core",
+    ),
     # M4-13: frozen-8, and the repayment sells the backbone only when the rest cannot pay
     "frozen-8 + repay spares the backbone": Policy(
         price_blend=True,

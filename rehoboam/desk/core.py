@@ -20,6 +20,7 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from rehoboam.config import POSITION_MINIMUMS
+from rehoboam.desk import flipbook
 from rehoboam.desk.eleven import ELEVEN, best_eleven
 from rehoboam.desk.model import Offer, Player
 
@@ -261,3 +262,45 @@ def swaps(
         pool.remove(chosen)
         cash += faller.market_value - chosen.bid
     return tuple(pairs)
+
+
+def affordable(
+    picks: Sequence[Offer],
+    flips: Sequence[Player],
+    squad: Sequence[Player],
+    *,
+    cash: int,
+    last_moves: Mapping[str, float | None],
+    mode: str = "self",
+) -> tuple[Offer, ...]:
+    """The core's picks that the repayment before the kickoff would not undo (M4-14).
+
+    ``squad`` is the core as it will stand if every open bid wins, ``flips`` the flips the
+    same way, ``cash`` the wallet after those bids; each pick's bid comes off it. The
+    repayment is `flipbook.repay` itself, so the check and the sale cannot disagree.
+    ``self`` drops a pick the repayment would sell again (Grüll, 2026-12-08: 21.3m on
+    Tuesday, sold at 19.6m on Friday); ``core`` drops picks, latest first, while the
+    repayment would sell any core player for their debt (Tietz, 2026-11-27).
+    ``upgrades`` is ``self`` for upgrades only: a pick that fills a hole in the eleven is
+    kept, because the hole costs -100 either way and the check assumes every open bid wins.
+    """
+    fills: set[str] = set()
+    team = list(squad)
+    for o in picks:
+        if len(best_eleven([*team, o.player])[1]) > len(best_eleven(team)[1]):
+            fills.add(o.player.player_id)
+        team.append(o.player)
+    kept = list(picks)
+    while kept:
+        team = [*squad, *(o.player for o in kept)]
+        owed = cash - sum(o.bid for o in kept)
+        sold = {p.player_id for p in flipbook.repay(flips, team, cash=owed, last_moves=last_moves)}
+        if mode in ("self", "upgrades"):
+            spared = fills if mode == "upgrades" else set()
+            undone = [o for o in kept if o.player.player_id in sold - spared]
+        else:
+            undone = kept[-1:] if sold & {p.player_id for p in team} else []
+        if not undone:
+            break
+        kept = [o for o in kept if o not in undone]
+    return tuple(kept)

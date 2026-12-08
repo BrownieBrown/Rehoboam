@@ -325,6 +325,20 @@ def test_the_repayment_sells_the_backbone_only_when_the_rest_cannot_pay():
     assert "star" not in {p.player_id for p in kept.sells}
 
 
+def test_a_core_upgrade_that_the_repayment_would_pay_for_with_a_core_player_waits():
+    """M4-14: on debt with no flips, the star's bid would make Friday sell a starter."""
+    state = SimState(cash=-1_000_000, held=frozenset(CORE))
+    upgrades = Policy(flipbook=True, planned_debt=True, core_upgrades=True)
+
+    def core_bids(policy):
+        d = engine.decide(_world(with_star=True), state, ON_THE_MARKET, policy)
+        return {o.player.player_id for o in d.bids if d.books.get(o.player.player_id) == "core"}
+
+    assert core_bids(upgrades) == {"star"}
+    assert core_bids(replace(upgrades, core_buys_survive_repay="self")) == {"star"}  # not him
+    assert core_bids(replace(upgrades, core_buys_survive_repay="core")) == set()
+
+
 def test_the_core_buys_a_points_upgrade_sells_who_it_displaces_and_keeps_him_through_a_turn():
     state = SimState(cash=-1_000_000, held=frozenset({*CORE, "bench"}))
     policy = Policy(flipbook=True, planned_debt=True, core_upgrades=True)

@@ -382,3 +382,54 @@ def test_close_to_the_kickoff_a_falling_upgrade_is_still_refused():
         core.upgrade(_eleven(), [falling], MU, cash=0, allowance=1e7, holds_value=True, urgent=True)
         is None
     )
+
+
+# --- M4-14: a core buy must survive the repayment before the kickoff ------------------------
+
+
+def _dear(pid="dear", ep=75.0, value=20_000_000):
+    return Offer(_p(pid, "Midfielder", ep=ep, value=value), premium=0.08)
+
+
+def _kept(picks, flips=(), cash=-1_000_000, mode="self"):
+    kept = core.affordable(picks, flips, _eleven(), cash=cash, last_moves={}, mode=mode)
+    return [o.player.player_id for o in kept]
+
+
+def test_a_core_buy_the_repayment_would_sell_again_is_not_made():
+    """Grüll, 2026-12-08: bid 21.3m on Tuesday, and with the open bids won, Friday's
+    repayment would sell him at 19.6m: two days, about 1.7m, no match played."""
+    assert _kept([_dear()]) == []
+
+
+def test_a_core_buy_the_flips_can_pay_for_is_made():
+    assert _kept([_dear()], flips=[_p("flip", ep=5.0, value=25_000_000)]) == ["dear"]
+
+
+def test_with_the_core_mode_no_buy_may_make_the_repayment_sell_any_core_player():
+    """Tietz, 2026-11-27: the go-live fills (Katic, Lemperle) were kept; the repayment sold
+    our best scorer for their debt instead."""
+    cheap = _dear("cheap", ep=90.0, value=4_000_000)
+
+    assert _kept([cheap], cash=-1_000_000, mode="self") == ["cheap"]  # he is not the one sold
+    assert _kept([cheap], cash=-1_000_000, mode="core") == []
+    assert _kept([cheap], flips=[_p("flip", value=6_000_000)], mode="core") == ["cheap"]
+
+
+def test_a_wallet_that_covers_the_buys_keeps_them_all():
+    assert _kept([_dear(), _dear("dear2")], cash=50_000_000, mode="core") == ["dear", "dear2"]
+
+
+def test_a_hole_fill_is_never_dropped_for_the_repayment_only_an_upgrade():
+    """An empty slot costs -100 whether or not the fill survives Friday; the check assumes
+    every open bid wins, so it would leave holes the real week fills (M4-14: 0 -> 1 empty)."""
+    short = _eleven()[:-1]  # one forward short
+    fill = Offer(_p("fill", "Forward", ep=60.0, value=20_000_000), premium=0.08)
+
+    def kept(mode):
+        picks = core.affordable([fill], [], short, cash=-1_000_000, last_moves={}, mode=mode)
+        return [o.player.player_id for o in picks]
+
+    assert kept("self") == []
+    assert kept("upgrades") == ["fill"]
+    assert _kept([_dear()], mode="upgrades") == []  # an upgrade is still checked
