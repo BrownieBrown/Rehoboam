@@ -23,8 +23,8 @@ from rehoboam.sim import backtest, engine
 from rehoboam.sim.engine import Decision, Event, Pending, SimState, World
 from rehoboam.sim.history import BERLIN, Listing, in_update_window, value_day
 
-FROZEN = "v3-frozen-8"  # frozen-7's policy, the engine under the 3-a-club rule (spec §12, M4-7)
-POLICY = backtest.NAMED_POLICIES["eleven + surplus"]
+FROZEN = "v3-frozen-9"  # frozen-8, and a core upgrade must survive Friday's repayment (M4-14)
+POLICY = backtest.NAMED_POLICIES["frozen-8 + core upgrades survive the repay"]
 FIT_CUTOFF = date(2026, 7, 1)  # the drift tables are fitted on 2025/26, as in every replay
 DRIFT_HORIZON_DAYS = backtest.HORIZON_DAYS  # reported on a flip's intent; v3 sells at the turn
 FLIP = "flip"
