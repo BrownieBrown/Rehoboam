@@ -433,3 +433,15 @@ def test_a_hole_fill_is_never_dropped_for_the_repayment_only_an_upgrade():
     assert kept("self") == []
     assert kept("upgrades") == ["fill"]
     assert _kept([_dear()], mode="upgrades") == []  # an upgrade is still checked
+
+
+def test_a_hole_only_the_core_has_is_no_excuse_when_the_flips_field_the_eleven():
+    """Grüll, 2026-12-08: the core was short of an eleven, the squad with its flips was not;
+    the -100 the exemption guards against never comes (smoke run, frozen-9 candidate)."""
+    short = _eleven()[:-1]
+    fill = Offer(_p("fill", "Forward", ep=60.0, value=20_000_000), premium=0.08)
+    cover = _p("flip_fw", "Forward", ep=30.0, value=1_000_000)
+
+    picks = core.affordable([fill], [cover], short, cash=-1_000_000, last_moves={}, mode="upgrades")
+
+    assert picks == ()

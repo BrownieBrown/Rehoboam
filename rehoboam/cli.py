@@ -1452,6 +1452,11 @@ def desk_holdout(
     fill_holes: str = typer.Option(
         "", "--fill-holes", help='ADR-0011: "squad" fills every empty slot; "core" also stand-ins'
     ),
+    repay_check: str = typer.Option(
+        "",
+        "--repay-check",
+        help='M4-14: a core buy must survive the repayment ("self", "upgrades" or "core")',
+    ),
 ):
     """The rolling freeze (ADR-0007): a frozen configuration on rounds after its freeze.
 
@@ -1484,6 +1489,7 @@ def desk_holdout(
         core_capital_neutral=capital_neutral,
         core_fills_holes=fill_holes,
         core_spends_surplus=spend_surplus,
+        core_buys_survive_repay=repay_check,
     )
     if season_horizon:
         world = replace(world, reset_at=backtest.SEASON_END)

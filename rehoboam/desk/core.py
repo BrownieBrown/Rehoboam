@@ -281,11 +281,12 @@ def affordable(
     ``self`` drops a pick the repayment would sell again (Grüll, 2026-12-08: 21.3m on
     Tuesday, sold at 19.6m on Friday); ``core`` drops picks, latest first, while the
     repayment would sell any core player for their debt (Tietz, 2026-11-27).
-    ``upgrades`` is ``self`` for upgrades only: a pick that fills a hole in the eleven is
-    kept, because the hole costs -100 either way and the check assumes every open bid wins.
+    ``upgrades`` is ``self`` for upgrades only: a pick that fills a hole the whole squad has
+    (the flips count) is kept, because the hole costs -100 either way and the check assumes
+    every open bid wins. A hole only the core has is no such excuse (Grüll, 2026-12-08).
     """
     fills: set[str] = set()
-    team = list(squad)
+    team = [*flips, *squad]
     for o in picks:
         if len(best_eleven([*team, o.player])[1]) > len(best_eleven(team)[1]):
             fills.add(o.player.player_id)
