@@ -3692,6 +3692,12 @@ class AutoTrader:
         buys: list[AutoTradeResult] = []
 
         ep_of = {o.player.player_id: o.player.ep_next for o in decision.bids}
+        # Debt until gameday (Marco's rule): v3 plans debt to the session that repays it
+        # (`flipbook.repay`), and buys only with cash what settles too late to be sold before
+        # the kickoff (`engine._sellable`). The legacy lockout (`LOCKOUT_DAYS` on a day count
+        # that floors) refused every debt bid from 48h out: Beier, 2026-12-09 22:02. Only the
+        # repaying session keeps it, as a guard behind an engine that bids nothing there.
+        lockout_days = ctx.matchday_phase.days_until_match if decision.repaying else None
 
         def sell(order) -> bool:
             nonlocal room, slots
@@ -3753,7 +3759,7 @@ class AutoTrader:
                     order.amount,
                     order.reason,
                     current_budget=room.cash,
-                    days_until_match=ctx.matchday_phase.days_until_match,
+                    days_until_match=lockout_days,
                     gate=gate,
                     flip=flip,
                 )

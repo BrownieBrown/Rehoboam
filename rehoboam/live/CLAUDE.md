@@ -24,6 +24,10 @@ what the bot does.
 - Since `v3-frozen-9` (M4-14) the core does not bid on an upgrade that Friday's repayment, run as if
   every open bid won, would sell again (`core.affordable`); a fill of a hole the whole squad has is
   exempt. After each round, `rehoboam desk-reconcile` checks that the replay still matches live.
+- Debt until gameday: the legacy kickoff lockout (`execution.LOCKOUT_DAYS`, a day count that floors, so
+  it refused every debt buy from 48h out) applies to a v3 bid only in the session that repays
+  (`Decision.repaying`). Elsewhere the engine's own rule holds: debt only for what settles in time
+  to be sold before the kickoff (`engine._sellable`), repaid by `flipbook.repay` (M4-15; Beier, 2026-12-09).
 - The gate's budget is `v3.Headroom`, the engine's own debt rule: the wallet net of every
   open offer, plus a third of the unsold squad's value. It reproduces all 15 offers Kickbase
   accepted or refused with err 5050; `services/budget.max_debt` (a third of worth) does not.

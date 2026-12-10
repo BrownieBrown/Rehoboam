@@ -95,6 +95,24 @@ def test_a_bid_above_the_gates_ceiling_is_placed_at_the_ceiling(tmp_path, monkey
     assert ctx.offers_placed == 1 and ctx.offers_refused == 0
 
 
+def test_a_debt_bid_a_day_before_the_kickoff_is_placed_while_v3_has_a_session_to_repay(
+    tmp_path, monkeypatch
+):
+    """Beier, 2026-12-09 22:02: v3 planned 27.4m on debt (the Friday 08:00 session repays) and
+    the legacy lockout refused it, because `days_until_match` floors to 1 from 48h out. Marco's
+    rule is debt until gameday: only the repaying session keeps the lockout (A, 2026-12-10)."""
+    sells, buys, ctx = _v3_session(tmp_path, monkeypatch, days=1)
+
+    assert [b.success for b in buys] == [True]
+
+
+def test_the_session_that_repays_still_refuses_a_debt_bid(tmp_path, monkeypatch):
+    sells, buys, ctx = _v3_session(tmp_path, monkeypatch, days=1, repaying=True)
+
+    assert [b.success for b in buys] == [False]
+    assert "BLOCK" in buys[0].error
+
+
 class TestTheBoardIsTheRecord:
     """v3 bypasses `_execute_buy`, the one place that fed the session board and
     `trade_proposals`; without this a v3 session traded and told Marco nothing."""
@@ -173,6 +191,8 @@ def _v3_session(
     with_trader=False,
     dry_run=True,
     market_scores=None,
+    days=4,
+    repaying=False,
 ):
     """One real `_run_v3_session` on a stubbed API and decision.
 
@@ -241,7 +261,7 @@ def _v3_session(
         bids=(Offer(Player("riser", "Forward", base, 20.0, 0.36), premium),),
         books={"riser": "flip"},
         listings={"riser": listing},
-        repaying=False,
+        repaying=repaying,
     )
     trader = AutoTrader(api=Api(), settings=Settings(), dry_run=dry_run)
     trader.learner.record_proposal = MagicMock()
@@ -252,7 +272,7 @@ def _v3_session(
     def no_store():
         yield None
 
-    ctx = _context(squad)
+    ctx = _context(squad, days=days)
     ctx.ep_result["market_players"] = {"riser": riser}
     ctx.ep_result["market_scores"] = market_scores or {}
     with (
