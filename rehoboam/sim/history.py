@@ -207,7 +207,7 @@ class Prediction:
     at: datetime
     ep: float
     day_number: int
-    p_appear: float | None = None  # the scorer's chance he starts or comes on (status 5 or 4)
+    p_appear: float | None = None  # the scorer's chance he starts or comes on (status 5 or 3)
 
 
 @dataclass(frozen=True)
@@ -246,7 +246,9 @@ def load_predictions(
     return {pid: tuple(ps) for pid, ps in by_player.items()}, positions
 
 
-STARTED, CAME_ON = "5", "4"  # the scorer's played statuses (p_status keys)
+# The scorer's played statuses (p_status keys; scoring/v2/features.py): 5 started, 3 came on.
+# 4 is an unused substitute (0 minutes); until 2026-12-14 CAME_ON read "4" (M4-16).
+STARTED, CAME_ON = "5", "3"
 
 
 def appearance_probability(p_status: Mapping[str, float] | None) -> float | None:
