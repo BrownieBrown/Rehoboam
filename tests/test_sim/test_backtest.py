@@ -33,6 +33,18 @@ def test_only_finished_rounds_inside_the_window_count():
     assert [r.day_number for r in rounds] == [10]
 
 
+def test_w3_holds_md11_to_md13_and_ends_once_md13_has_finished():
+    """W3 (registered 2026-12-14, M4-16): the rounds since W2, before MD14."""
+    kickoffs = [MD10, MD11, *(MD11 + timedelta(weeks=w) for w in (1, 2, 3))]  # MD10 … MD14
+
+    rounds = backtest.window_rounds(_World(kickoffs), backtest.WINDOWS["w3"])
+
+    assert [r.day_number for r in rounds] == [11, 12, 13]
+    starts = backtest.daily_starts(backtest.W3)
+    assert len(starts) == 15
+    assert starts[0] < MD11 and starts[-1] < kickoffs[3]  # every path plays MD13
+
+
 def test_holdout_paths_run_from_the_freeze_to_the_first_round_after_it():
     frozen = datetime(2026, 11, 11, 18, 5, tzinfo=UTC)
 

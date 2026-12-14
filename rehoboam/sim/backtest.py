@@ -53,7 +53,14 @@ W2 = Window(
     datetime(2026, 10, 20, 20, 0, tzinfo=timezone.utc),
     datetime(2026, 11, 30, 9, 0, tzinfo=timezone.utc),
 )
-WINDOWS = {"w1": W1, "w2": W2}
+# W3 (registered 2026-12-14, M4-16, before any of it was scored): the rounds since W2,
+# MD11–MD13, scoreable once MD13 has finished (Tue 12-15 19:30 UTC). The players have
+# 10–12 matches of the season behind them, the nearest the dev data gets to the reset.
+W3 = Window(
+    datetime(2026, 11, 24, 20, 0, tzinfo=timezone.utc),
+    datetime(2026, 12, 15, 20, 0, tzinfo=timezone.utc),
+)
+WINDOWS = {"w1": W1, "w2": W2, "w3": W3}
 
 
 @dataclass(frozen=True)

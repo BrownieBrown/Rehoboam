@@ -1572,7 +1572,9 @@ def desk_scorecard(
         False, "--season-horizon", help="money counts to the season's end, as after the reset"
     ),
     window_name: str = typer.Option(
-        "w1", "--window", help="w1 (09-22 → 11-11, the dev set) or w2 (10-20 → 11-30)"
+        "w1",
+        "--window",
+        help="w1 (09-22 → 11-11, the dev set), w2 (10-20 → 11-30) or w3 (11-24 → 12-15)",
     ),
 ):
     """ADR-0012: money, missing players and points, against the league's top three.
