@@ -24,6 +24,8 @@ from datetime import date, datetime, timedelta, timezone
 from statistics import median
 
 from rehoboam.desk import drift
+from rehoboam.scoring.v2.coefficients import load_coefficients
+from rehoboam.scoring.v2.inseason import InSeasonQuality
 from rehoboam.sim import auction, engine, history, validate
 from rehoboam.sim.engine import ROUND_SPAN, SESSION_TIMES_UTC, Policy, SimState, World
 from rehoboam.sim.history import BUY, SELL, Round, SquadSnapshot, Transfer, value_day
@@ -124,6 +126,7 @@ def load(
     listings = history.load_kickbase_listings(conn, expired_before=until)
     buys = auction.buys_by_player(transfers)
     predictions, positions = history.load_predictions(conn, since=W1_START - timedelta(days=7))
+    appearances, quality_positions = history.load_quality_history(conn, current_season=SEASON)
     world = World(
         paths=paths,
         moves=moves,
@@ -144,6 +147,8 @@ def load(
         matches=matches,
         appearances=history.load_appearances(conn, season=SEASON),
         clubs=history.load_clubs(conn),
+        quality=InSeasonQuality(appearances, quality_positions, current_season=SEASON),
+        scored_with=load_coefficients()[1],
     )
     league = League(
         snapshots=history.load_squad_snapshots(conn),
@@ -239,6 +244,8 @@ def _policy_line(
 
 
 def _with_blends(world: World, policy: Policy) -> World:
+    if policy.inseason_quality:
+        world = engine.with_inseason_quality(world)
     if policy.price_blend and (not world.blends or world.blends_form != policy.form_blend):
         blends = engine.fit_blends(world, form=policy.form_blend)
         return replace(world, blends=blends, blends_form=policy.form_blend)
@@ -791,6 +798,18 @@ NAMED_POLICIES: dict[str, Policy] = {
         core_fills_holes="core",
         core_spends_surplus=True,
         core_buys_survive_repay="upgrades",
+    ),
+    # M4-16: frozen-9, with EP at the in-season quality known when each prediction was made
+    "frozen-9 + in-season quality": Policy(
+        price_blend=True,
+        flipbook=True,
+        planned_debt=True,
+        core_upgrades=True,
+        core_capital_neutral=True,
+        core_fills_holes="core",
+        core_spends_surplus=True,
+        core_buys_survive_repay="upgrades",
+        inseason_quality=True,
     ),
     "frozen-8 + the repay never sells the core": Policy(
         price_blend=True,

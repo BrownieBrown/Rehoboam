@@ -124,6 +124,8 @@ def plan(conn, snap: Snapshot) -> tuple[Decision, World, datetime]:
     """Load the history (read-only), then decide as the frozen configuration would."""
     at = decision_time(snap.now)
     world, _ = backtest.load(conn, fit_cutoff=FIT_CUTOFF, until=snap.now)
+    if POLICY.inseason_quality:  # M4-16: as in the replay, before the blend is fitted
+        world = engine.with_inseason_quality(world)
     world = replace(
         world,
         blends=engine.fit_blends(world, form=POLICY.form_blend),

@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from rehoboam.scoring.v2.inseason import SCORED_STATUSES, Appearance
+
 BERLIN = ZoneInfo("Europe/Berlin")
 PUBLISH_OFFSET = timedelta(hours=22)
 BUY = 1
@@ -267,6 +269,39 @@ def load_points(conn, *, season: str) -> dict[tuple[str, int], float]:
 
 MATCH_LENGTH = timedelta(hours=2)  # kickoff to final whistle, with stoppage time
 MATCH_SEASONS = ("2025/2026", "2026/2027")  # the seasons the value paths cover
+# A result reaches the store with the next ingestion run (05:00 and 17:00 UTC), so at most
+# about twelve hours after the final whistle: what a live session could have known (M4-16).
+RESULT_LAG = timedelta(hours=12)
+
+
+def load_quality_history(
+    conn, *, current_season: str
+) -> tuple[tuple[Appearance, ...], dict[str, str]]:
+    """Every scored appearance up to ``current_season``, and each player's position (M4-16).
+
+    The rows `scoring/v2/inseason` fits quality on: status 3 or 5, seasons named
+    ``YYYY/YYYY``. A past season's results are all known; a current one is known from the
+    final whistle plus `RESULT_LAG`, and one without a kickoff time is never used.
+    """
+    rows = conn.execute(
+        "select player_id, season, points, match_date from rehoboam.player_match_history "
+        "where status = any(%(statuses)s) and season ~ '^[0-9]{4}/[0-9]{4}$' "
+        "and season <= %(current)s",
+        {"statuses": list(SCORED_STATUSES), "current": current_season},
+    ).fetchall()
+    appearances = []
+    for r in rows:
+        known_at = None
+        if r["season"] == current_season and r["match_date"]:
+            kickoff = datetime.fromisoformat(r["match_date"].replace("Z", "+00:00"))
+            known_at = kickoff + MATCH_LENGTH + RESULT_LAG
+        appearances.append(
+            Appearance(r["player_id"], r["season"], float(r["points"] or 0), known_at)
+        )
+    positions = conn.execute(
+        "select player_id, position from rehoboam.player_universe where position is not null"
+    ).fetchall()
+    return tuple(appearances), {r["player_id"]: r["position"] for r in positions}
 
 
 def load_match_points(conn) -> dict[str, tuple[tuple[date, int], ...]]:

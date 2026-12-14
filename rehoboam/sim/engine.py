@@ -32,6 +32,8 @@ from rehoboam.desk.eleven import ELEVEN, EMPTY_SLOT_POINTS, best_eleven
 from rehoboam.desk.exchange import points_per_euro
 from rehoboam.desk.model import MAX_SQUAD, Book, Offer, Player
 from rehoboam.desk.points import FORM_MIN_APPS, PriceBlend, fit_blend, fit_form_blend
+from rehoboam.scoring.v2.inseason import InSeasonQuality
+from rehoboam.scoring.v2.rate import RateModel
 from rehoboam.sim import auction
 from rehoboam.sim.history import Listing, Prediction, Round, Transfer, ValuePaths, value_day
 
@@ -78,6 +80,11 @@ class World:
     # Player -> club: at most `MAX_PLAYERS_PER_CLUB` a club, the league's rule the gate
     # enforces. A player with no club here is not limited (the gate still is).
     clubs: Mapping[str, str] = field(default_factory=dict)
+    # M4-16: per-player quality as of any moment (`scoring/v2/inseason`), the quality the
+    # stored predictions were made with, and whether `predictions` already carry the first.
+    quality: InSeasonQuality | None = None
+    scored_with: RateModel | None = None
+    quality_applied: bool = False
 
 
 @dataclass(frozen=True)
@@ -106,6 +113,9 @@ class Policy:
     cheap_fill: bool = False  # M2-25: fill a hole with the most points per euro
     # 2026-11-11: the price blend also reads real form (points per appearance) against EP
     form_blend: bool = False
+    # M4-16: EP at the in-season quality known when each prediction was made
+    # (`with_inseason_quality`), before the blend is fitted
+    inseason_quality: bool = False
     # M4-9: a core player outside the core's `core_turn_keep` best scorers is sold on a
     # night his value fell (Marco after Marino, 2026-11-11; `core.turn_exits`)
     core_turn_exit: bool = False
@@ -184,6 +194,45 @@ def prediction_at(world: World, player_id: str, at: datetime) -> Prediction | No
     preds = world.predictions.get(player_id, ())
     i = bisect_right([p.at for p in preds], at)
     return preds[i - 1] if i else None
+
+
+def rescale_predictions(
+    predictions: Mapping[str, tuple[Prediction, ...]],
+    positions: Mapping[str, str],
+    quality: InSeasonQuality,
+    scored_with: RateModel,
+) -> dict[str, tuple[Prediction, ...]]:
+    """Each prediction at the in-season quality known when it was made (M4-16).
+
+    EP is linear in a player's quality multiplier, so a stored prediction moves from the
+    quality it was made with to the in-season one as ``ep * new / old``.
+    """
+    out: dict[str, tuple[Prediction, ...]] = {}
+    for pid, preds in predictions.items():
+        position = positions.get(pid)
+        old = scored_with.multiplier(pid, position)
+        out[pid] = tuple(
+            replace(p, ep=p.ep * quality.multiplier(p.at, pid, position) / old) if old else p
+            for p in preds
+        )
+    return out
+
+
+def with_inseason_quality(world: World) -> World:
+    """The world whose predictions carry in-season quality (M4-16), once.
+
+    Blends fitted on the old EP are dropped so the caller fits them again on the new one.
+    ``scored_with`` must be the quality every loaded prediction was made with: true since
+    2026-08-24, the last change to `coefficients.json`'s rate block.
+    """
+    if world.quality_applied:
+        return world
+    if world.quality is None or world.scored_with is None:
+        raise ValueError("in-season quality asked for, but the world has no quality history")
+    predictions = rescale_predictions(
+        world.predictions, world.positions, world.quality, world.scored_with
+    )
+    return replace(world, predictions=predictions, blends=(), quality_applied=True)
 
 
 def ep_at(world: World, player_id: str, at: datetime) -> float:

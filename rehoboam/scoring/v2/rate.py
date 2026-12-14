@@ -76,11 +76,16 @@ class RateModel:
         base = self.base_rate.get(status, 0.0)
         if base == 0.0:
             return 0.0
+        return base * self.multiplier(player_id, position)
 
-        multiplier = self.quality.get(player_id)
-        if multiplier is None:
-            multiplier = self.position_prior.get(position or "", 1.0)
-        return base * multiplier
+    def multiplier(self, player_id: str | None, position: str | None) -> float:
+        """The quality ``predict`` applies: the player's own, his position's prior, or 1.0.
+
+        EP is linear in it, so a prediction made with this model rescales to
+        another quality as ``ep * other / multiplier`` (`inseason`, M4-16).
+        """
+        own = self.quality.get(player_id) if player_id is not None else None
+        return own if own is not None else self.position_prior.get(position or "", 1.0)
 
     def to_dict(self) -> dict:
         return {
