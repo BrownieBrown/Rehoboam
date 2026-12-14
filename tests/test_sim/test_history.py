@@ -34,8 +34,11 @@ def test_value_day_refuses_a_naive_datetime():
 def test_the_chance_of_appearing_is_a_start_or_a_sub_appearance():
     from rehoboam.sim.history import appearance_probability
 
+    # Kickbase statuses (scoring/v2/features.py): 1 not in squad, 3 came on, 4 unused
+    # substitute, 5 started. Appearing is 5 or 3; until 2026-12-14 this read 5 or 4 and
+    # counted the bench (0.80 here) as appearances.
     assert appearance_probability({"1": 0.002, "3": 0.198, "4": 0.08, "5": 0.72}) == pytest.approx(
-        0.80
+        0.918
     )
     assert appearance_probability(None) is None
     assert appearance_probability({}) is None
