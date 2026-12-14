@@ -63,18 +63,22 @@ class ForcedSale:
 def matchday_place(standings: list[dict], my_id: str) -> int | None:
     """Our 1-based finishing place for a matchday, or None if we are absent.
 
-    ``standings`` is the ranking payload's manager list for one matchday, each
-    entry carrying an id and that matchday's points. Ties are broken by keeping
-    the API's own order, which is what the league sees.
+    ``standings`` is the ``?dayNumber=N`` ranking payload's manager list. Each
+    entry carries ``mdpl`` (Kickbase's placement for that matchday), ``mdp``
+    (that matchday's points) and ``sp`` (the SEASON total). Kickbase's own
+    placement is read first, because it settles ties the way the league sees
+    them. Without it, managers are ranked by ``mdp``, with ties kept in the
+    API's order. ``sp`` never decides: until 2026-12-14 this function sorted
+    on it, put us 14th on MD13, which we finished 3rd, and so the rule
+    never fired.
     """
-    ranked = sorted(
-        standings,
-        key=lambda m: -float(m.get("sp") or 0.0),
-    )
-    for index, manager in enumerate(ranked, start=1):
-        if str(manager.get("i")) == str(my_id):
-            return index
-    return None
+    mine = next((m for m in standings if str(m.get("i")) == str(my_id)), None)
+    if mine is None:
+        return None
+    if mine.get("mdpl"):
+        return int(mine["mdpl"])
+    ranked = sorted(standings, key=lambda m: -float(m.get("mdp") or 0.0))
+    return next(i for i, m in enumerate(ranked, start=1) if m is mine)
 
 
 def eligible_pool(place: int, player_points: dict[str, float]) -> list[str]:
