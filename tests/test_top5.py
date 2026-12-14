@@ -14,8 +14,13 @@ from rehoboam.top5 import (
 
 
 def _standings(*pairs):
-    """(manager_id, matchday_points), in any order."""
-    return [{"i": i, "sp": p} for i, p in pairs]
+    """(manager_id, matchday_points), in any order.
+
+    ``mdp`` is the matchday's points; ``sp`` is the SEASON total, which must
+    never decide a matchday's place. The fixture used ``sp`` until 2026-12-14
+    and so carried the same misreading as the code.
+    """
+    return [{"i": i, "mdp": p} for i, p in pairs]
 
 
 class TestFindingOurPlace:
@@ -29,8 +34,31 @@ class TestFindingOurPlace:
         assert matchday_place(_standings(("a", 500)), "me") is None
 
     def test_missing_points_count_as_zero_rather_than_crashing(self):
-        s = [{"i": "me"}, {"i": "a", "sp": 100}]
+        s = [{"i": "me"}, {"i": "a", "mdp": 100}]
         assert matchday_place(s, "me") == 2
+
+    def test_the_season_total_does_not_decide_a_matchday(self):
+        # MD13 2026/27 as Kickbase returned it: third on the matchday,
+        # last on the season. The rule read `sp` and logged "finished 14".
+        s = [
+            {"i": "top", "mdp": 1693, "mdpl": 1, "sp": 15129},
+            {"i": "second", "mdp": 1150, "mdpl": 2, "sp": 10725},
+            {"i": "me", "mdp": 1020, "mdpl": 3, "sp": 8623},
+            {"i": "fourth", "mdp": 1002, "mdpl": 4, "sp": 10998},
+        ]
+        assert matchday_place(s, "me") == 3
+
+    def test_kickbase_s_own_placement_wins_over_a_re_sort(self):
+        # A tie on points: Kickbase's placement is what the league sees.
+        s = [
+            {"i": "a", "mdp": 900, "mdpl": 1},
+            {"i": "me", "mdp": 900, "mdpl": 2},
+        ]
+        assert matchday_place(s, "me") == 2
+
+    def test_without_a_placement_it_ranks_by_matchday_points(self):
+        s = [{"i": "a", "mdp": 500, "sp": 9000}, {"i": "me", "mdp": 900, "sp": 100}]
+        assert matchday_place(s, "me") == 1
 
 
 class TestTheEligiblePool:
