@@ -10,7 +10,7 @@ Rehoboam is a bot for KICKBASE (fantasy football/soccer platform). The goal is a
 
 **Game mode: matchups.** Every matchday is a matchup against another manager, and the table is decided by matchups won — *not* by total points across the season (corrected by the owner 2026-09-21; this file said "Seasonal, Total Points, no head-to-head" before, and it was wrong). More points still means more wins, so the weekly aim is unchanged: the best eleven we can field, every matchday. There is no captain mechanic and no vice-captain.
 
-**Hard reset after the winter break.** Every manager starts again with a team from zero. The first half's squad and standing are throwaway: the cost of the bot trading badly before winter is capped, and the reset is the date that matters — the bot should reach it already trading on its own and already calibrated, not start learning then.
+**Soft reset after the winter break (corrected 2026-12-23).** Marco: around 2026-12-28 the league is soft-reset and MD15 (2027-01-08) is the first round with the new squad. Kickbase's soft reset takes every squad and budget and deals each manager a random squad of fifteen (about 100m) plus a budget, "the same principle as the start of the season" (2026-08-21: 80m); it **keeps points and the league table**, so the first half's money and squad are throwaway but its matchup record (4–10) is not. After the reset, run `rehoboam reset-books --reset-at <time>` (dry run, then `--apply`) before the next session: the store still books the old squad's purchases and bids (`services/reset_books.py`). Day 0 is scored with `desk-scorecard --day0-squad 80000000` (a dealt squad, spec run M4-18); `--day0` (no squad, cash only) is the other reset and not ours.
 
 Kickbase tracks 100+ in-game actions per match and converts them to fantasy points in real-time. **You win a matchday by scoring more points than the manager you are drawn against.**
 
@@ -133,6 +133,7 @@ uv run rehoboam transfer-study [--season 2026/2027]    # Every buy since 2021: p
 uv run rehoboam fit-lineup-prob [--dry-run]            # P(played status | Kickbase lineup code) from the store → coefficients.json `lineup_prob`; prints the outside eleven's accuracy
 uv run rehoboam understat [--force]                    # Understat's per-player xG table for the season → understat_player_stats (what the ingestion app does weekly)
 uv run rehoboam predicted-xi [--force]                 # ligainsider's predicted elevens for the upcoming matchday → predicted_lineups (within PREDICTED_XI_DAYS_BEFORE of kickoff)
+uv run rehoboam reset-books --reset-at 2026-12-28T10:00:00+00:00 [--apply]   # After the soft reset: drop pre-reset purchases/bids, book the dealt squad at market value (dry run without --apply)
 
 # Code quality
 uv run black rehoboam/                        # Format code

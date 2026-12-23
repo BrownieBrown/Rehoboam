@@ -442,6 +442,61 @@ class BidLearner:
             ).fetchall()
         return {row["player_id"]: dict(row) for row in rows}
 
+    def tracked_purchase_dates(self) -> dict[str, float]:
+        """Every tracked purchase's buy date (epoch), keyed by player id."""
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT player_id, buy_date FROM rehoboam.tracked_purchases"
+            ).fetchall()
+        return {row["player_id"]: float(row["buy_date"]) for row in rows}
+
+    def apply_reset_books(self, plan) -> None:
+        """Write a `services.reset_books.ResetPlan` in ONE transaction.
+
+        Drops the pre-reset bids (with their sell plans) and purchases, then books every
+        dealt player at his market value on the reset: source "reset", no intent (core).
+        All or nothing: a half-applied reset would leave exactly the stale rows the plan
+        exists to remove.
+        """
+        from rehoboam.services.reset_books import RESET_SOURCE
+
+        with self.connection() as conn:
+            conn.execute(
+                "DELETE FROM rehoboam.pending_bid_sell_plans "
+                "WHERE pending_bid_player_id = any(%s)",
+                (list(plan.drop_pending),),
+            )
+            conn.execute(
+                "DELETE FROM rehoboam.pending_bids WHERE player_id = any(%s)",
+                (list(plan.drop_pending),),
+            )
+            conn.execute(
+                "DELETE FROM rehoboam.tracked_purchases WHERE player_id = any(%s)",
+                (list(plan.drop_tracked),),
+            )
+            with conn.cursor() as cur:
+                cur.executemany(
+                    """
+                    INSERT INTO rehoboam.tracked_purchases (
+                        player_id, player_name, buy_price, buy_date, source,
+                        intent, target_pct, max_hold_days
+                    )
+                    VALUES (%s, %s, %s, %s, %s, NULL, NULL, NULL)
+                    ON CONFLICT (player_id) DO UPDATE SET
+                        player_name = excluded.player_name,
+                        buy_price = excluded.buy_price,
+                        buy_date = excluded.buy_date,
+                        source = excluded.source,
+                        intent = NULL,
+                        target_pct = NULL,
+                        max_hold_days = NULL
+                    """,
+                    [
+                        (r.player_id, r.player_name, r.market_value, plan.reset_at, RESET_SOURCE)
+                        for r in plan.rebook
+                    ],
+                )
+
     def delete_tracked_purchase(self, player_id: str) -> None:
         with self.connection() as conn:
             conn.execute(

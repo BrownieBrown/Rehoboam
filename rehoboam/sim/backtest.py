@@ -18,11 +18,14 @@ configuration is judged only on rounds that kicked off after its freeze
 
 from __future__ import annotations
 
+import random
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from statistics import median
 
+from rehoboam.config import MAX_PLAYERS_PER_CLUB
 from rehoboam.desk import drift
 from rehoboam.sim import auction, engine, history, validate
 from rehoboam.sim.engine import ROUND_SPAN, SESSION_TIMES_UTC, Policy, SimState, World
@@ -51,7 +54,14 @@ W2 = Window(
     datetime(2026, 10, 20, 20, 0, tzinfo=timezone.utc),
     datetime(2026, 11, 30, 9, 0, tzinfo=timezone.utc),
 )
-WINDOWS = {"w1": W1, "w2": W2}
+# W3 (registered 2026-12-14 in 41adf95 on the quality branch, M4-16): the rounds since W2,
+# MD11–MD13, scoreable once MD13 has finished. The players have 10–12 matches of the season
+# behind them, the nearest the dev data gets to the reset.
+W3 = Window(
+    datetime(2026, 11, 24, 20, 0, tzinfo=timezone.utc),
+    datetime(2026, 12, 15, 20, 0, tzinfo=timezone.utc),
+)
+WINDOWS = {"w1": W1, "w2": W2, "w3": W3}
 
 
 @dataclass(frozen=True)
@@ -553,6 +563,86 @@ def day0_state(budget: int = DAY0_BUDGET) -> SimState:
     return SimState(cash=budget, held=frozenset())
 
 
+# Day 0 with a dealt squad (Marco, 2026-12-23: "i think we get a random team. It should be
+# the same principle as of the start of the season"). The soft reset then deals every
+# manager 15 players worth about 100m plus a budget of 30, 50 or 80m; we started 2026/27
+# with 80m. The shapes and bounds are the thirteen squads the league was dealt on
+# 2026-08-21, rebuilt from the transfer feed (a player whose first move was a sale, or held
+# on 09-16 without a purchase): (GK, DEF, MID, FW), one per manager.
+RANDOM_SQUAD_SHAPES = (
+    (1, 6, 5, 3),
+    (2, 6, 4, 3),
+    (2, 7, 4, 2),
+    (2, 5, 5, 3),
+    (1, 5, 7, 2),
+    (2, 4, 6, 3),
+    (2, 4, 6, 3),
+    (2, 5, 5, 3),
+    (1, 6, 6, 2),
+    (2, 6, 5, 2),
+    (2, 5, 5, 3),
+    (1, 5, 6, 3),
+    (2, 5, 6, 2),
+)
+RANDOM_SQUAD_POSITIONS = ("Goalkeeper", "Defender", "Midfielder", "Forward")
+RANDOM_SQUAD_VALUE = (94_600_000, 104_600_000)  # the dealt squads' range at 08-21 values
+RANDOM_SQUAD_MAX_PLAYER = 32_600_000  # the dearest player anyone was dealt
+DAY0_SQUAD_BUDGET = 80_000_000
+RANDOM_SQUAD_TRIES = 20_000
+
+
+def random_squad_state(
+    world: World, at: datetime, budget: int = DAY0_SQUAD_BUDGET, seed: int = 0
+) -> SimState:
+    """The reset's first session with a dealt squad: 15 random players and ``budget``.
+
+    A shape from `RANDOM_SQUAD_SHAPES`, then players drawn uniformly at each position among
+    those valued at ``at`` and no dearer than `RANDOM_SQUAD_MAX_PLAYER`, redrawn until the
+    squad's value lands in `RANDOM_SQUAD_VALUE` and no club holds more than the league's
+    three. The players carry no purchase, so the engine books them as core, as the live
+    session will. Deterministic for a seed: every policy a path judges gets the same deal.
+    """
+    rng = random.Random(seed)  # nosec B311 -- a reproducible simulation draw, not security
+    day = value_day(at)
+    pool: dict[str, list[tuple[str, int]]] = {pos: [] for pos in RANDOM_SQUAD_POSITIONS}
+    for pid in sorted(world.positions):
+        value = engine.value_at(world, pid, day)
+        position = world.positions[pid]
+        if value and value <= RANDOM_SQUAD_MAX_PLAYER and position in pool:
+            pool[position].append((pid, value))
+    low, high = RANDOM_SQUAD_VALUE
+    for _ in range(RANDOM_SQUAD_TRIES):
+        shape = rng.choice(RANDOM_SQUAD_SHAPES)
+        need = list(zip(RANDOM_SQUAD_POSITIONS, shape, strict=True))
+        if any(len(pool[pos]) < n for pos, n in need):
+            continue
+        squad = [p for pos, n in need for p in rng.sample(pool[pos], n)]
+        clubs = Counter(c for pid, _ in squad if (c := world.clubs.get(pid)) is not None)
+        if low <= sum(v for _, v in squad) <= high and all(
+            n <= MAX_PLAYERS_PER_CLUB for n in clubs.values()
+        ):
+            return SimState(cash=budget, held=frozenset(pid for pid, _ in squad))
+    raise ValueError(
+        f"no random squad worth {low:,}..{high:,} after {RANDOM_SQUAD_TRIES} draws at {at:%Y-%m-%d}"
+    )
+
+
+def first_state(
+    world: World,
+    league: League,
+    start: datetime,
+    *,
+    day0_budget: int | None = None,
+    day0_squad_budget: int | None = None,
+) -> SimState:
+    """A path's first state: a dealt squad, cash only, or our real squad at ``start``."""
+    if day0_squad_budget is not None:
+        return random_squad_state(world, start, day0_squad_budget, seed=int(start.timestamp()))
+    if day0_budget is not None:
+        return day0_state(day0_budget)
+    return start_state(league, start)
+
+
 def scorecard(
     world: World,
     league: League,
@@ -561,16 +651,19 @@ def scorecard(
     end: datetime = W1_END,
     *,
     day0_budget: int | None = None,
+    day0_squad_budget: int | None = None,
     horizon: datetime | None = None,
 ) -> Scorecard:
     """v3 and the league's top three, over the same windows (one path a start).
 
     With ``day0_budget``, every path starts like the reset's day 0: no squad, that
-    much cash, and the season's end as the horizon (`day0_state`). ``horizon``
-    moves the date money stops counting (μ) without emptying the squad.
+    much cash, and the season's end as the horizon (`day0_state`). With
+    ``day0_squad_budget``, a dealt squad and that much cash instead
+    (`random_squad_state`). ``horizon`` moves the date money stops counting (μ)
+    without emptying the squad.
     """
     world = _with_blends(world, policy)
-    if horizon is not None or day0_budget is not None:
+    if horizon is not None or day0_budget is not None or day0_squad_budget is not None:
         world = replace(world, reset_at=horizon or SEASON_END)
     end_value = _end_value(world, end)
     totals: list[float] = []
@@ -582,7 +675,9 @@ def scorecard(
         window = Window(start, end)
         rounds = window_rounds(world, window)
         days = _days(rounds)
-        first = start_state(league, start) if day0_budget is None else day0_state(day0_budget)
+        first = first_state(
+            world, league, start, day0_budget=day0_budget, day0_squad_budget=day0_squad_budget
+        )
         final = engine.run(world, first, start, end, policy)
         played = [m for m in final.matchdays if m.day_number in days]
         totals.append(engine.net_worth(world, final, end) - engine.net_worth(world, first, start))
