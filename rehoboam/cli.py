@@ -1568,11 +1568,19 @@ def desk_scorecard(
         "--day0",
         help="start every path like the reset: no squad, this much cash (e.g. 200000000)",
     ),
+    day0_squad: int = typer.Option(
+        0,
+        "--day0-squad",
+        help="start every path like a random-team reset: a dealt squad and this much cash "
+        "(e.g. 80000000)",
+    ),
     season_horizon: bool = typer.Option(
         False, "--season-horizon", help="money counts to the season's end, as after the reset"
     ),
     window_name: str = typer.Option(
-        "w1", "--window", help="w1 (09-22 → 11-11, the dev set) or w2 (10-20 → 11-30)"
+        "w1",
+        "--window",
+        help="w1 (09-22 → 11-11, the dev set), w2 (10-20 → 11-30) or w3 (11-24 → 12-15)",
     ),
 ):
     """ADR-0012: money, missing players and points, against the league's top three.
@@ -1598,7 +1606,10 @@ def desk_scorecard(
         world, league = backtest.load(
             conn, fit_cutoff=date.fromisoformat(fit_cutoff), until=window.end
         )
+    if day0 and day0_squad:
+        raise typer.BadParameter("--day0 and --day0-squad are two different resets; pick one")
     budget = day0 or None
+    squad_budget = day0_squad or None
     horizon = backtest.SEASON_END if season_horizon else None
     span = {"starts": backtest.daily_starts(window), "end": window.end}
     base = (
@@ -1607,6 +1618,7 @@ def desk_scorecard(
             league,
             backtest.NAMED_POLICIES[baseline],
             day0_budget=budget,
+            day0_squad_budget=squad_budget,
             horizon=horizon,
             **span,
         )
@@ -1619,11 +1631,76 @@ def desk_scorecard(
             league,
             backtest.NAMED_POLICIES[name],
             day0_budget=budget,
+            day0_squad_budget=squad_budget,
             horizon=horizon,
             **span,
         )
         console.print(f"[bold]{name}[/bold]", highlight=False)
         console.print(backtest.format_scorecard(card, base), highlight=False)
+
+
+@app.command("reset-books")
+def reset_books(
+    reset_at: str = typer.Option(
+        ...,
+        "--reset-at",
+        help="when Kickbase reset the league (ISO with timezone, e.g. 2026-12-28T10:00:00+00:00); "
+        "any time between the reset and the bot's first purchase after it",
+    ),
+    apply: bool = typer.Option(False, "--apply", help="write the plan; without it, a dry run"),
+    league_index: int = typer.Option(0, "--league", "-l", help="League index (0 for first league)"),
+):
+    """After the winter soft reset: forget the squad Kickbase took, book the one it dealt.
+
+    Drops every purchase and open bid recorded before the reset (a dealt player we held as
+    a flip would stay a flip; an old bid on a dealt player would read as an auction won)
+    and books each dealt player at his market value as core, so rule I4 has a basis. Reads
+    the squad from Kickbase (GET only); writes the store only with --apply, in one
+    transaction. Run it after the reset and before the next session.
+    """
+    from datetime import datetime, timezone
+
+    from .bid_learner import BidLearner
+    from .services.reset_books import plan_reset
+
+    at = datetime.fromisoformat(reset_at)
+    if at.tzinfo is None:
+        raise typer.BadParameter("--reset-at needs a timezone, e.g. 2026-12-28T10:00:00+00:00")
+    _ensure_store()
+    api, _settings, league = _login_and_get_league(league_index)
+    squad = api.get_squad(league)
+    learner = BidLearner()
+    try:
+        plan = plan_reset(
+            squad=squad,
+            tracked=learner.tracked_purchase_dates(),
+            pending={
+                str(b["player_id"]): float(b["timestamp"]) for b in learner.get_pending_bids()
+            },
+            reset_at=at.timestamp(),
+            now=datetime.now(timezone.utc).timestamp(),
+        )
+    except ValueError as e:
+        console.print(f"[red]refused: {e}[/red]")
+        raise typer.Exit(code=1) from e
+
+    console.print(f"Reset at {at:%Y-%m-%d %H:%M %Z}; squad of {len(squad)}")
+    console.print(
+        f"Drop {len(plan.drop_tracked)} pre-reset purchase(s): {', '.join(plan.drop_tracked) or '-'}"
+    )
+    console.print(
+        f"Drop {len(plan.drop_pending)} pre-reset bid(s): {', '.join(plan.drop_pending) or '-'}"
+    )
+    console.print(f"Book {len(plan.rebook)} dealt player(s) as core at market value:")
+    for r in plan.rebook:
+        console.print(f"  {r.player_name:28} {r.market_value:>12,}")
+    if plan.unpriced:
+        console.print(f"[yellow]No market value, not booked: {', '.join(plan.unpriced)}[/yellow]")
+    if not apply:
+        console.print("[yellow]DRY RUN - nothing written (add --apply)[/yellow]")
+        return
+    learner.apply_reset_books(plan)
+    console.print("[green]✓ books reset[/green]")
 
 
 @app.command("v3-status")
